@@ -199,7 +199,7 @@ def generar_hoja_trabajo_excel(datos, meses_data):
     ws['F5'].border = Border(top=border_medium, bottom=border_thin)
 
     start_row = 6
-    num_meses = len(meses_data)
+    num_meses = max(1, len(meses_data))
 
     for i, item in enumerate(meses_data):
         r = start_row + i
@@ -316,7 +316,19 @@ def generar_hoja_trabajo_excel(datos, meses_data):
 
 
 # ==========================================
-# 3. GENERADORES WORD (.DOCX) Y PDF (.PDF)
+# 3. AUXILIARES DE REDACCIÓN SEGÚN GÉNERO Y TRIBUTACIÓN
+# ==========================================
+def obtener_tratamiento_textos(tratamiento):
+    if tratamiento == "Señora":
+        return "la señora", "La señora", "vecina", "inscrita"
+    elif tratamiento == "Señorita":
+        return "la señorita", "La señorita", "vecina", "inscrita"
+    else:
+        return "el señor", "El señor", "vecino", "inscrito"
+
+
+# ==========================================
+# 4. GENERADORES WORD (.DOCX) Y PDF (.PDF)
 # ==========================================
 def generar_docx_constancia(datos):
     doc = Document()
@@ -325,6 +337,13 @@ def generar_docx_constancia(datos):
         section.bottom_margin = Inches(1)
         section.left_margin = Inches(1)
         section.right_margin = Inches(1)
+
+    art_min, art_may, vecino_txt, inscrito_txt = obtener_tratamiento_textos(datos['tratamiento'])
+
+    if datos['inscrito_tributacion'] == "Sí, inscrito(a) ante Tributación Directa":
+        texto_tributacion = f"{art_may} {datos['apellidos_persona']} se dedica a la actividad de {datos['detalles_actividad']}, debidamente {inscrito_txt} ante Tributación Directa bajo el régimen {datos['regimen_tributario']}, desde hace {datos['tiempo_actividad']}."
+    else:
+        texto_tributacion = f"{art_may} {datos['apellidos_persona']} se dedica a la actividad informal sin registros en Tributación Directa de {datos['detalles_actividad']} desde hace {datos['tiempo_actividad']}."
 
     p_titulo = doc.add_paragraph()
     run_titulo = p_titulo.add_run("CONSTANCIA DE INGRESOS")
@@ -339,31 +358,54 @@ def generar_docx_constancia(datos):
     p_cuerpo1 = doc.add_paragraph()
     p_cuerpo1.paragraph_format.line_spacing = 1.15
     p_cuerpo1.add_run(
-        f"El suscrito Contador Privado Incorporado hace constar que él señor {datos['nombre_persona']}, "
-        f"{datos['cedula']}, {datos['estado_civil']}, lo cual labora en su actividad informal, como "
-        f"{datos['detalles_actividad']}, vecino de {datos['direccion']} obtiene ingresos netos por el monto que "
-        f"indico más adelante. El señor {datos['apellidos_persona']} se dedica a la actividad Informal sin registros "
-        f"en Tributación Directa de {datos['detalles_actividad']} desde hace {datos['tiempo_actividad']}."
+        f"El suscrito Contador Privado Incorporado hace constar que {art_min} {datos['nombre_persona']}, "
+        f"cédula {datos['cedula']}, {datos['estado_civil']}, quien labora en su actividad como "
+        f"{datos['detalles_actividad']}, {vecino_txt} de {datos['direccion']}, obtiene ingresos netos por los montos que "
+        f"indico más adelante. {texto_tributacion}"
     )
 
     p_cuerpo2 = doc.add_paragraph()
     p_cuerpo2.paragraph_format.line_spacing = 1.15
     p_cuerpo2.add_run(
-        f"Con base en la documentación revisada entre ellas; {datos['documentos_revisados']}.\n"
-        f"Producto del análisis de la documentación revisada y de acuerdo con la base del mercado en este tipo "
-        f"de actividad, HACE CONSTAR que el ingreso neto mensual del señor {datos['nombre_persona']} es en promedio "
-        f"de ¢{datos['ingreso_neto']:,.2f} ({datos['ingreso_neto_letras']}) mensuales., como se muestra a continuación:"
+        f"Con base en la documentación revisada, entre ellas: {datos['documentos_revisados']}.\n"
+        f"Producto del análisis de la documentación revisada y de acuerdo con el comportamiento de este tipo "
+        f"de actividad, HACE CONSTAR que el estudio se realizó del {datos['fecha_estudio_inicio']} al {datos['fecha_estudio_fin']} "
+        f"({datos['cantidad_meses']} meses), obteniendo los siguientes resultados anuales:"
     )
 
-    table = doc.add_table(rows=3, cols=2)
-    table.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    filas = [
-        ("INGRESO TOTAL MENSUAL", f"¢ {datos['ingreso_bruto']:,.2f}"),
-        ("COSTOS Y GASTOS MENSUALES", f"¢ {datos['gastos']:,.2f}"),
-        ("INGRESO PROMEDIO MENSUAL, NETO", f"¢{datos['ingreso_neto']:,.2f}")
+    # Tabla 1: Montos Anuales / del Estudio
+    table_anual = doc.add_table(rows=3, cols=2)
+    table_anual.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    filas_anuales = [
+        ("Ingresos Brutos anuales", f"¢ {datos['ingreso_bruto_anual']:,.2f}"),
+        ("Gastos Brutos anuales", f"¢ {datos['gastos_brutos_anual']:,.2f}"),
+        ("Ingresos Netos anuales", f"¢ {datos['ingreso_neto_anual']:,.2f}")
     ]
-    for i, (concepto, monto) in enumerate(filas):
-        row = table.rows[i]
+    for i, (concepto, monto) in enumerate(filas_anuales):
+        row = table_anual.rows[i]
+        row.cells[0].paragraphs[0].add_run(concepto).bold = True
+        p2 = row.cells[1].paragraphs[0]
+        p2.add_run(monto).bold = True
+        p2.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+
+    p_intermedio = doc.add_paragraph()
+    p_intermedio.paragraph_format.space_before = Pt(8)
+    p_intermedio.paragraph_format.space_after = Pt(4)
+    p_intermedio.add_run(
+        f"Asimismo, se detallan los montos promedios mensuales correspondientes al período analizado "
+        f"(ingreso neto promedio mensual de ¢{datos['ingreso_neto_mensual']:,.2f}, {datos['ingreso_neto_letras']}):"
+    )
+
+    # Tabla 2: Promedios Mensuales
+    table_mensual = doc.add_table(rows=3, cols=2)
+    table_mensual.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    filas_mensuales = [
+        ("Ingresos Brutos promedios mensuales", f"¢ {datos['ingreso_bruto_mensual']:,.2f}"),
+        ("Gastos promedios mensuales", f"¢ {datos['gastos_mensuales']:,.2f}"),
+        ("Ingresos Netos promedios mensuales", f"¢ {datos['ingreso_neto_mensual']:,.2f}")
+    ]
+    for i, (concepto, monto) in enumerate(filas_mensuales):
+        row = table_mensual.rows[i]
         row.cells[0].paragraphs[0].add_run(concepto).bold = True
         p2 = row.cells[1].paragraphs[0]
         p2.add_run(monto).bold = True
@@ -375,8 +417,8 @@ def generar_docx_constancia(datos):
     p_final.paragraph_format.line_spacing = 1.15
     p_final.add_run(
         f"De la verificación efectuada, el suscrito Contador Privado Incorporado, HACE CONSTAR que los ingresos "
-        f"arriba indicados representan lo percibido en promedio mensual por el señor {datos['apellidos_persona']}, "
-        f"para el período {datos['periodo']}\n"
+        f"arriba indicados representan lo percibido por {art_min} {datos['apellidos_persona']}, "
+        f"para el período comprendido del {datos['fecha_estudio_inicio']} al {datos['fecha_estudio_fin']}, cuyo detalle se adjunta en la Hoja de Trabajo.\n"
         f"Se extiende la presente a solicitud del interesado. Dada en la ciudad de {datos['ciudad_emision']} a los "
         f"{datos['dia_emision']} días del mes de {datos['mes_emision']} del {datos['anio_emision']}."
     )
@@ -396,58 +438,85 @@ def generar_docx_constancia(datos):
 
 def generar_pdf_constancia(datos):
     buffer = io.BytesIO()
-    doc = SimpleDocTemplate(buffer, pagesize=letter, rightMargin=72, leftMargin=72, topMargin=72, bottomMargin=72)
+    doc = SimpleDocTemplate(buffer, pagesize=letter, rightMargin=72, leftMargin=72, topMargin=60, bottomMargin=60)
     styles = getSampleStyleSheet()
-    style_title = ParagraphStyle('TitleStyle', parent=styles['Normal'], fontName='Helvetica-Bold', fontSize=12, alignment=TA_CENTER, spaceAfter=14)
-    style_bold = ParagraphStyle('BoldStyle', parent=styles['Normal'], fontName='Helvetica-Bold', fontSize=10.5, leading=14)
-    style_normal = ParagraphStyle('NormalStyle', parent=styles['Normal'], fontName='Helvetica', fontSize=10.5, leading=14, spaceAfter=10)
+    style_title = ParagraphStyle('TitleStyle', parent=styles['Normal'], fontName='Helvetica-Bold', fontSize=12, alignment=TA_CENTER, spaceAfter=12)
+    style_bold = ParagraphStyle('BoldStyle', parent=styles['Normal'], fontName='Helvetica-Bold', fontSize=10, leading=13)
+    style_normal = ParagraphStyle('NormalStyle', parent=styles['Normal'], fontName='Helvetica', fontSize=10, leading=13, spaceAfter=8)
+
+    art_min, art_may, vecino_txt, inscrito_txt = obtener_tratamiento_textos(datos['tratamiento'])
+
+    if datos['inscrito_tributacion'] == "Sí, inscrito(a) ante Tributación Directa":
+        texto_tributacion = f"{art_may} {datos['apellidos_persona']} se dedica a la actividad de {datos['detalles_actividad']}, debidamente {inscrito_txt} ante Tributación Directa bajo el régimen {datos['regimen_tributario']}, desde hace {datos['tiempo_actividad']}."
+    else:
+        texto_tributacion = f"{art_may} {datos['apellidos_persona']} se dedica a la actividad informal sin registros en Tributación Directa de {datos['detalles_actividad']} desde hace {datos['tiempo_actividad']}."
 
     story = [
         Paragraph("CONSTANCIA DE INGRESOS", style_title),
         Paragraph("Señores", style_bold),
         Paragraph(f"{datos['destinatario']}", style_normal),
         Paragraph(
-            f"El suscrito Contador Privado Incorporado hace constar que él señor {datos['nombre_persona']}, "
-            f"{datos['cedula']}, {datos['estado_civil']}, lo cual labora en su actividad informal, como "
-            f"{datos['detalles_actividad']}, vecino de {datos['direccion']} obtiene ingresos netos por el monto que "
-            f"indico más adelante. El señor {datos['apellidos_persona']} se dedica a la actividad Informal sin registros "
-            f"en Tributación Directa de {datos['detalles_actividad']} desde hace {datos['tiempo_actividad']}.",
+            f"El suscrito Contador Privado Incorporado hace constar que {art_min} {datos['nombre_persona']}, "
+            f"cédula {datos['cedula']}, {datos['estado_civil']}, quien labora en su actividad como "
+            f"{datos['detalles_actividad']}, {vecino_txt} de {datos['direccion']}, obtiene ingresos netos por los montos que "
+            f"indico más adelante. {texto_tributacion}",
             style_normal
         ),
         Paragraph(
-            f"Con base en la documentación revisada entre ellas; {datos['documentos_revisados']}.<br/>"
-            f"Producto del análisis de la documentación revisada y de acuerdo con la base del mercado en este tipo "
-            f"de actividad, HACE CONSTAR que el ingreso neto mensual del señor {datos['nombre_persona']} es en promedio "
-            f"de ¢{datos['ingreso_neto']:,.2f} ({datos['ingreso_neto_letras']}) mensuales., como se muestra a continuación:",
+            f"Con base en la documentación revisada, entre ellas: {datos['documentos_revisados']}.<br/>"
+            f"Producto del análisis de la documentación revisada y de acuerdo con el comportamiento de este tipo "
+            f"de actividad, HACE CONSTAR que el estudio se realizó del {datos['fecha_estudio_inicio']} al {datos['fecha_estudio_fin']} "
+            f"({datos['cantidad_meses']} meses), obteniendo los siguientes resultados anuales:",
             style_normal
         ),
-        Spacer(1, 6)
+        Spacer(1, 4)
     ]
 
-    t = Table([
-        ["INGRESO TOTAL MENSUAL", f"¢ {datos['ingreso_bruto']:,.2f}"],
-        ["COSTOS Y GASTOS MENSUALES", f"¢ {datos['gastos']:,.2f}"],
-        ["INGRESO PROMEDIO MENSUAL, NETO", f"¢ {datos['ingreso_neto']:,.2f}"]
+    t1 = Table([
+        ["Ingresos Brutos anuales", f"¢ {datos['ingreso_bruto_anual']:,.2f}"],
+        ["Gastos Brutos anuales", f"¢ {datos['gastos_brutos_anual']:,.2f}"],
+        ["Ingresos Netos anuales", f"¢ {datos['ingreso_neto_anual']:,.2f}"]
     ], colWidths=[280, 140])
-    t.setStyle(TableStyle([
+    t1.setStyle(TableStyle([
         ('FONTNAME', (0, 0), (-1, -1), 'Helvetica-Bold'),
-        ('FONTSIZE', (0, 0), (-1, -1), 10.5),
+        ('FONTSIZE', (0, 0), (-1, -1), 10),
         ('ALIGN', (0, 0), (0, -1), 'LEFT'),
         ('ALIGN', (1, 0), (1, -1), 'RIGHT'),
-        ('BOTTOMPADDING', (0, 0), (-1, -1), 4),
+        ('BOTTOMPADDING', (0, 0), (-1, -1), 3),
     ]))
-    story.append(t)
-    story.append(Spacer(1, 12))
+    story.append(t1)
+    story.append(Spacer(1, 8))
+
+    story.append(Paragraph(
+        f"Asimismo, se detallan los montos promedios mensuales correspondientes al período analizado "
+        f"(ingreso neto promedio mensual de ¢{datos['ingreso_neto_mensual']:,.2f}, {datos['ingreso_neto_letras']}):",
+        style_normal
+    ))
+
+    t2 = Table([
+        ["Ingresos Brutos promedios mensuales", f"¢ {datos['ingreso_bruto_mensual']:,.2f}"],
+        ["Gastos promedios mensuales", f"¢ {datos['gastos_mensuales']:,.2f}"],
+        ["Ingresos Netos promedios mensuales", f"¢ {datos['ingreso_neto_mensual']:,.2f}"]
+    ], colWidths=[280, 140])
+    t2.setStyle(TableStyle([
+        ('FONTNAME', (0, 0), (-1, -1), 'Helvetica-Bold'),
+        ('FONTSIZE', (0, 0), (-1, -1), 10),
+        ('ALIGN', (0, 0), (0, -1), 'LEFT'),
+        ('ALIGN', (1, 0), (1, -1), 'RIGHT'),
+        ('BOTTOMPADDING', (0, 0), (-1, -1), 3),
+    ]))
+    story.append(t2)
+    story.append(Spacer(1, 10))
 
     story.append(Paragraph(
         f"De la verificación efectuada, el suscrito Contador Privado Incorporado, HACE CONSTAR que los ingresos "
-        f"arriba indicados representan lo percibido en promedio mensual por el señor {datos['apellidos_persona']}, "
-        f"para el período {datos['periodo']}<br/>"
+        f"arriba indicados representan lo percibido por {art_min} {datos['apellidos_persona']}, "
+        f"para el período comprendido del {datos['fecha_estudio_inicio']} al {datos['fecha_estudio_fin']}, cuyo detalle se adjunta en la Hoja de Trabajo.<br/>"
         f"Se extiende la presente a solicitud del interesado. Dada en la ciudad de {datos['ciudad_emision']} a los "
         f"{datos['dia_emision']} días del mes de {datos['mes_emision']} del {datos['anio_emision']}.",
         style_normal
     ))
-    story.append(Spacer(1, 24))
+    story.append(Spacer(1, 18))
     story.append(Paragraph(
         f"Lic {datos['nombre_contador']}<br/>"
         f"Contador Privado Incorporado<br/>"
@@ -483,39 +552,53 @@ def generar_docx_certificacion(datos):
     p_cuerpo1.add_run(
         f"El suscrito Contador Privado Incorporado hace constar que la empresa {datos['nombre_empresa']}, "
         f"cédula jurídica {datos['cedula_juridica']}, con actividad registrada en tributación No {datos['num_actividad']} "
-        f"{datos['desc_actividad']} con dirección {datos['direccion']} obtiene ingresos brutos promedio mensual de "
-        f"¢{datos['ingreso_bruto']:,.2f} Y Gastos promedios son ¢{datos['gastos']:,.2f} obteniendo Ingresos Netos "
-        f"promedios por ¢{datos['ingreso_neto']:,.2f}."
+        f"{datos['desc_actividad']} con dirección {datos['direccion']}, se dedica a dicha actividad desde el {datos['fecha_inicio_actividad']}, "
+        f"contando con {datos['tiempo_actividad']} de actividad."
     )
 
     p_cuerpo2 = doc.add_paragraph()
     p_cuerpo2.paragraph_format.line_spacing = 1.15
     p_cuerpo2.add_run(
-        f"La empresa se dedica a la Actividad de {datos['desc_actividad']} desde el {datos['fecha_inicio_actividad']}, "
-        f"lo que tiene {datos['tiempo_actividad']} de actividad.\n"
-        f"Con base en la documentación revisada de recibos de dinero y estados de cuentas, así como las declaraciones "
-        f"de tributación directa, por el cual esta inscrita bajo el régimen {datos['regimen']}. correspondiente al período "
-        f"del {datos['periodo_inicio']}. Al {datos['periodo_fin']}."
+        f"Con base en la documentación revisada de recibos de dinero, estados de cuenta y declaraciones "
+        f"de Tributación Directa bajo el régimen {datos['regimen']}, HACE CONSTAR que el estudio se realizó del "
+        f"{datos['fecha_estudio_inicio']} al {datos['fecha_estudio_fin']} ({datos['cantidad_meses']} meses), "
+        f"obteniendo los siguientes resultados anuales:"
     )
+
+    # Tabla 1: Montos Anuales
+    table_anual = doc.add_table(rows=3, cols=2)
+    table_anual.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    filas_anuales = [
+        ("Ingresos Brutos anuales", f"¢ {datos['ingreso_bruto_anual']:,.2f}"),
+        ("Gastos Brutos anuales", f"¢ {datos['gastos_brutos_anual']:,.2f}"),
+        ("Ingresos Netos anuales", f"¢ {datos['ingreso_neto_anual']:,.2f}")
+    ]
+    for i, (concepto, monto) in enumerate(filas_anuales):
+        row = table_anual.rows[i]
+        row.cells[0].paragraphs[0].add_run(concepto).bold = True
+        p2 = row.cells[1].paragraphs[0]
+        p2.add_run(monto).bold = True
+        p2.alignment = WD_ALIGN_PARAGRAPH.RIGHT
 
     p_cuerpo3 = doc.add_paragraph()
-    p_cuerpo3.paragraph_format.line_spacing = 1.15
+    p_cuerpo3.paragraph_format.space_before = Pt(8)
+    p_cuerpo3.paragraph_format.space_after = Pt(4)
     p_cuerpo3.add_run(
-        f"Producto del análisis de la documentación revisada y de acuerdo con el anexo que adjunto sobre los ingresos, "
-        f"costos y gastos por cada mes, HACE CONSTAR que el ingreso bruto mensual de la Empresa {datos['nombre_empresa']} "
-        f"es en promedio de ¢{datos['ingreso_bruto']:,.2f} ({datos['ingreso_bruto_letras']}), y su ingreso Neto es de "
-        f"¢{datos['ingreso_neto']:,.2f} ({datos['ingreso_neto_letras']}) como se muestra a continuación:"
+        f"Asimismo, de acuerdo con el anexo de la Hoja de Trabajo, se presentan los montos promedios mensuales "
+        f"(ingreso bruto promedio mensual de ¢{datos['ingreso_bruto_mensual']:,.2f}, {datos['ingreso_bruto_letras']}; "
+        f"e ingreso neto promedio mensual de ¢{datos['ingreso_neto_mensual']:,.2f}, {datos['ingreso_neto_letras']}):"
     )
 
-    table = doc.add_table(rows=3, cols=2)
-    table.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    filas = [
-        ("INGRESO PROMEDIO TOTAL MENSUAL", f"¢ {datos['ingreso_bruto']:,.2f}"),
-        ("COSTOS Y GASTOS PROMEDIO MENSUALES", f"¢ {datos['gastos']:,.2f}"),
-        ("INGRESO PROMEDIO MENSUAL, NETO", f"¢{datos['ingreso_neto']:,.2f}")
+    # Tabla 2: Promedios Mensuales
+    table_mensual = doc.add_table(rows=3, cols=2)
+    table_mensual.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    filas_mensuales = [
+        ("Ingresos Brutos promedios mensuales", f"¢ {datos['ingreso_bruto_mensual']:,.2f}"),
+        ("Gastos promedios mensuales", f"¢ {datos['gastos_mensuales']:,.2f}"),
+        ("Ingresos Netos promedios mensuales", f"¢ {datos['ingreso_neto_mensual']:,.2f}")
     ]
-    for i, (concepto, monto) in enumerate(filas):
-        row = table.rows[i]
+    for i, (concepto, monto) in enumerate(filas_mensuales):
+        row = table_mensual.rows[i]
         row.cells[0].paragraphs[0].add_run(concepto).bold = True
         p2 = row.cells[1].paragraphs[0]
         p2.add_run(monto).bold = True
@@ -527,11 +610,11 @@ def generar_docx_certificacion(datos):
     p_final.paragraph_format.line_spacing = 1.15
     p_final.add_run(
         f"De la verificación efectuada, el suscrito Contador Privado Incorporado, HACE CONSTAR que los ingresos "
-        f"arriba indicados representan lo percibido en promedio mensual por LA EMPRESA {datos['nombre_empresa']}, "
-        f"para el período supracitado, el cual se muestra en anexo DE LA HOJA DE TRABAJO.\n"
+        f"arriba indicados representan lo percibido por LA EMPRESA {datos['nombre_empresa']}, "
+        f"para el período comprendido del {datos['fecha_estudio_inicio']} al {datos['fecha_estudio_fin']}, el cual se muestra en anexo DE LA HOJA DE TRABAJO.\n"
         f"Se extiende la presente a solicitud del interesado para fines de actualización de datos en cumplimiento "
-        f"a la Ley 7786.Dada en la ciudad de {datos['ciudad_emision']}. a los {datos['dia_emision']}. días del mes "
-        f"de {datos['mes_emision']} ... del {datos['anio_emision']}."
+        f"a la Ley 7786. Dada en la ciudad de {datos['ciudad_emision']} a los {datos['dia_emision']} días del mes "
+        f"de {datos['mes_emision']} del {datos['anio_emision']}."
     )
 
     doc.add_paragraph()
@@ -546,11 +629,11 @@ def generar_docx_certificacion(datos):
 
 def generar_pdf_certificacion(datos):
     buffer = io.BytesIO()
-    doc = SimpleDocTemplate(buffer, pagesize=letter, rightMargin=72, leftMargin=72, topMargin=72, bottomMargin=72)
+    doc = SimpleDocTemplate(buffer, pagesize=letter, rightMargin=72, leftMargin=72, topMargin=60, bottomMargin=60)
     styles = getSampleStyleSheet()
-    style_title = ParagraphStyle('TitleStyle', parent=styles['Normal'], fontName='Helvetica-Bold', fontSize=12, alignment=TA_CENTER, spaceAfter=14)
-    style_bold = ParagraphStyle('BoldStyle', parent=styles['Normal'], fontName='Helvetica-Bold', fontSize=10.5, leading=14)
-    style_normal = ParagraphStyle('NormalStyle', parent=styles['Normal'], fontName='Helvetica', fontSize=10.5, leading=14, spaceAfter=10)
+    style_title = ParagraphStyle('TitleStyle', parent=styles['Normal'], fontName='Helvetica-Bold', fontSize=12, alignment=TA_CENTER, spaceAfter=12)
+    style_bold = ParagraphStyle('BoldStyle', parent=styles['Normal'], fontName='Helvetica-Bold', fontSize=10, leading=13)
+    style_normal = ParagraphStyle('NormalStyle', parent=styles['Normal'], fontName='Helvetica', fontSize=10, leading=13, spaceAfter=8)
 
     story = [
         Paragraph("CERTIFICACION DE INGRESOS", style_title),
@@ -559,54 +642,67 @@ def generar_pdf_certificacion(datos):
         Paragraph(
             f"El suscrito Contador Privado Incorporado hace constar que la empresa {datos['nombre_empresa']}, "
             f"cédula jurídica {datos['cedula_juridica']}, con actividad registrada en tributación No {datos['num_actividad']} "
-            f"{datos['desc_actividad']} con dirección {datos['direccion']} obtiene ingresos brutos promedio mensual de "
-            f"¢{datos['ingreso_bruto']:,.2f} Y Gastos promedios son ¢{datos['gastos']:,.2f} obteniendo Ingresos Netos "
-            f"promedios por ¢{datos['ingreso_neto']:,.2f}.",
+            f"{datos['desc_actividad']} con dirección {datos['direccion']}, se dedica a dicha actividad desde el {datos['fecha_inicio_actividad']}, "
+            f"contando con {datos['tiempo_actividad']} de actividad.",
             style_normal
         ),
         Paragraph(
-            f"La empresa se dedica a la Actividad de {datos['desc_actividad']} desde el {datos['fecha_inicio_actividad']}, "
-            f"lo que tiene {datos['tiempo_actividad']} de actividad.<br/>"
-            f"Con base en la documentación revisada de recibos de dinero y estados de cuentas, así como las declaraciones "
-            f"de tributación directa, por el cual esta inscrita bajo el régimen {datos['regimen']}. correspondiente al período "
-            f"del {datos['periodo_inicio']}. Al {datos['periodo_fin']}.",
+            f"Con base en la documentación revisada de recibos de dinero, estados de cuenta y declaraciones "
+            f"de Tributación Directa bajo el régimen {datos['regimen']}, HACE CONSTAR que el estudio se realizó del "
+            f"{datos['fecha_estudio_inicio']} al {datos['fecha_estudio_fin']} ({datos['cantidad_meses']} meses), "
+            f"obteniendo los siguientes resultados anuales:",
             style_normal
         ),
-        Paragraph(
-            f"Producto del análisis de la documentación revisada y de acuerdo con el anexo que adjunto sobre los ingresos, "
-            f"costos y gastos por cada mes, HACE CONSTAR que el ingreso bruto mensual de la Empresa {datos['nombre_empresa']} "
-            f"es en promedio de ¢{datos['ingreso_bruto']:,.2f} ({datos['ingreso_bruto_letras']}), y su ingreso Neto es de "
-            f"¢{datos['ingreso_neto']:,.2f} ({datos['ingreso_neto_letras']}) como se muestra a continuación:",
-            style_normal
-        ),
-        Spacer(1, 6)
+        Spacer(1, 4)
     ]
 
-    t = Table([
-        ["INGRESO PROMEDIO TOTAL MENSUAL", f"¢ {datos['ingreso_bruto']:,.2f}"],
-        ["COSTOS Y GASTOS PROMEDIO MENSUALES", f"¢ {datos['gastos']:,.2f}"],
-        ["INGRESO PROMEDIO MENSUAL, NETO", f"¢ {datos['ingreso_neto']:,.2f}"]
+    t1 = Table([
+        ["Ingresos Brutos anuales", f"¢ {datos['ingreso_bruto_anual']:,.2f}"],
+        ["Gastos Brutos anuales", f"¢ {datos['gastos_brutos_anual']:,.2f}"],
+        ["Ingresos Netos anuales", f"¢ {datos['ingreso_neto_anual']:,.2f}"]
     ], colWidths=[280, 140])
-    t.setStyle(TableStyle([
+    t1.setStyle(TableStyle([
         ('FONTNAME', (0, 0), (-1, -1), 'Helvetica-Bold'),
-        ('FONTSIZE', (0, 0), (-1, -1), 10.5),
+        ('FONTSIZE', (0, 0), (-1, -1), 10),
         ('ALIGN', (0, 0), (0, -1), 'LEFT'),
         ('ALIGN', (1, 0), (1, -1), 'RIGHT'),
-        ('BOTTOMPADDING', (0, 0), (-1, -1), 4),
+        ('BOTTOMPADDING', (0, 0), (-1, -1), 3),
     ]))
-    story.append(t)
-    story.append(Spacer(1, 12))
+    story.append(t1)
+    story.append(Spacer(1, 8))
+
+    story.append(Paragraph(
+        f"Asimismo, de acuerdo con el anexo de la Hoja de Trabajo, se presentan los montos promedios mensuales "
+        f"(ingreso bruto promedio mensual de ¢{datos['ingreso_bruto_mensual']:,.2f}, {datos['ingreso_bruto_letras']}; "
+        f"e ingreso neto promedio mensual de ¢{datos['ingreso_neto_mensual']:,.2f}, {datos['ingreso_neto_letras']}):",
+        style_normal
+    ))
+
+    t2 = Table([
+        ["Ingresos Brutos promedios mensuales", f"¢ {datos['ingreso_bruto_mensual']:,.2f}"],
+        ["Gastos promedios mensuales", f"¢ {datos['gastos_mensuales']:,.2f}"],
+        ["Ingresos Netos promedios mensuales", f"¢ {datos['ingreso_neto_mensual']:,.2f}"]
+    ], colWidths=[280, 140])
+    t2.setStyle(TableStyle([
+        ('FONTNAME', (0, 0), (-1, -1), 'Helvetica-Bold'),
+        ('FONTSIZE', (0, 0), (-1, -1), 10),
+        ('ALIGN', (0, 0), (0, -1), 'LEFT'),
+        ('ALIGN', (1, 0), (1, -1), 'RIGHT'),
+        ('BOTTOMPADDING', (0, 0), (-1, -1), 3),
+    ]))
+    story.append(t2)
+    story.append(Spacer(1, 10))
 
     story.append(Paragraph(
         f"De la verificación efectuada, el suscrito Contador Privado Incorporado, HACE CONSTAR que los ingresos "
-        f"arriba indicados representan lo percibido en promedio mensual por LA EMPRESA {datos['nombre_empresa']}, "
-        f"para el período supracitado, el cual se muestra en anexo DE LA HOJA DE TRABAJO.<br/>"
+        f"arriba indicados representan lo percibido por LA EMPRESA {datos['nombre_empresa']}, "
+        f"para el período comprendido del {datos['fecha_estudio_inicio']} al {datos['fecha_estudio_fin']}, el cual se muestra en anexo DE LA HOJA DE TRABAJO.<br/>"
         f"Se extiende la presente a solicitud del interesado para fines de actualización de datos en cumplimiento "
-        f"a la Ley 7786.Dada en la ciudad de {datos['ciudad_emision']}. a los {datos['dia_emision']}. días del mes "
-        f"de {datos['mes_emision']} ... del {datos['anio_emision']}.",
+        f"a la Ley 7786. Dada en la ciudad de {datos['ciudad_emision']} a los {datos['dia_emision']} días del mes "
+        f"de {datos['mes_emision']} del {datos['anio_emision']}.",
         style_normal
     ))
-    story.append(Spacer(1, 24))
+    story.append(Spacer(1, 18))
     story.append(Paragraph(
         f"Lic {datos['nombre_contador']}<br/>"
         f"Contador Privado Incorporado<br/>"
@@ -620,7 +716,7 @@ def generar_pdf_certificacion(datos):
 
 
 # ==========================================
-# 4. INTERFAZ GRÁFICA STREAMLIT
+# 5. INTERFAZ GRÁFICA STREAMLIT
 # ==========================================
 st.sidebar.title("Módulos del Sistema")
 opcion = st.sidebar.radio(
@@ -644,62 +740,119 @@ meses_nombres_def = [
 # --- MÓDULO 1: CONSTANCIA DE INGRESOS ---
 if opcion == "1. Elaboración de Constancia de Salarios / Ingresos":
     st.title("1. Elaboración de Constancia de Salarios / Ingresos")
-    st.info("Generación de constancias en Word, PDF y Hoja de Trabajo Excel con respaldo automático en el histórico.")
+    st.info("Generación de constancias en Word, PDF y Hoja de Trabajo Excel con respaldo automático.")
 
+    st.subheader("A. Datos Personales y Situación Tributaria")
     col1, col2 = st.columns(2)
     with col1:
         destinatario = st.text_input("Destinatario:", "I.N.S")
+        tratamiento = st.selectbox("Tratamiento:", ["Señor", "Señora", "Señorita"])
         nombre_persona = st.text_input("Nombre Completo:", "ENYER FRANCISCO CHAVERRI MEZA")
+        apellidos_persona = st.text_input("Apellidos de Referencia:", "Chaverri Meza")
         cedula = st.text_input("Número de Cédula:", "1-1906-0926")
         estado_civil = st.text_input("Estado Civil / Condición:", "mayor, soltero")
-        detalles_actividad = st.text_input("Actividades Desempeñadas:", "limpieza de carros, mensajería y en Uber")
-        direccion = st.text_input("Dirección:", "San José, Santa Ana, Brasil urbanización las promesas calle 94A")
 
     with col2:
-        apellidos_persona = st.text_input("Apellidos de Referencia:", "Chaverri Meza")
+        inscrito_tributacion = st.selectbox(
+            "¿Está inscrito(a) ante Tributación Directa?",
+            ["No, actividad informal sin registros en Tributación Directa", "Sí, inscrito(a) ante Tributación Directa"]
+        )
+        regimen_tributario = ""
+        if inscrito_tributacion == "Sí, inscrito(a) ante Tributación Directa":
+            regimen_tributario = st.text_input("Régimen Tributario en que está inscrito(a):", "Régimen Simplificado / Tradicional")
+        detalles_actividad = st.text_input("Actividades Desempeñadas:", "limpieza de carros, mensajería y en Uber")
         tiempo_actividad = st.text_input("Tiempo en la Actividad:", "1 año")
+        direccion = st.text_input("Dirección:", "San José, Santa Ana, Brasil urbanización las promesas calle 94A")
         documentos_revisados = st.text_area("Documentos Revisados:", "facturas de Gastos, entrevista con el solicitante, además en análisis en el mercado de esta actividad")
-        ingreso_bruto = st.number_input("Ingreso Total Mensual (¢):", value=525000.0, step=5000.0)
-        gastos = st.number_input("Costos y Gastos Mensuales (¢):", value=125000.0, step=5000.0)
-        ingreso_neto = ingreso_bruto - gastos
-        st.metric("Ingreso Neto Calculado", f"¢{ingreso_neto:,.2f}")
-        ingreso_neto_letras = st.text_input("Ingreso Neto en Letras:", "Cuatrocientos Mil colones")
-
-    col_a, col_b, col_c, col_d = st.columns(4)
-    with col_a:
-        periodo = st.text_input("Período:", "2024")
-    with col_b:
-        ciudad_emision = st.text_input("Ciudad de Emisión:", "San José")
-    with col_c:
-        dia_emision = st.text_input("Día:", "15")
-    with col_d:
-        mes_emision = st.text_input("Mes:", "noviembre")
-        anio_emision = st.text_input("Año:", "2024")
 
     st.markdown("---")
-    st.subheader("📊 Hoja de Trabajo Excel - Desglose Mensual")
+    st.subheader("B. Desglose Mensual para Hoja de Trabajo (Hasta 12 Meses)")
+    cantidad_meses = st.number_input("Cantidad de meses que comprende el estudio:", min_value=1, max_value=12, value=12, step=1)
     nota_gastos = st.text_input(
-        "Nota sobre principales gastos:",
+        "Nota sobre principales gastos (Hoja de Trabajo):",
         "Los principales gastos están conformados por combustible, utiles de oficina, teléfono y administrativos"
     )
 
-    with st.expander("👁️ Ver / Editar tabla mensual de la Hoja de Trabajo"):
-        meses_custom = []
-        col_m1, col_m2 = st.columns(2)
-        for idx, m_nombre in enumerate(meses_nombres_def):
-            col_target = col_m1 if idx < 6 else col_m2
-            with col_target:
-                ing_m = st.number_input(f"Ingreso {m_nombre} (¢)", value=float(ingreso_bruto), key=f"c_ing_{idx}")
-                gas_m = st.number_input(f"Gasto {m_nombre} (¢)", value=float(gastos), key=f"c_gas_{idx}")
-                meses_custom.append({'mes': m_nombre, 'ingreso': ing_m, 'gasto': gas_m})
+    meses_custom = []
+    suma_ingresos_hoja = 0.0
+    suma_gastos_hoja = 0.0
+
+    col_m1, col_m2 = st.columns(2)
+    for idx in range(int(cantidad_meses)):
+        m_default = meses_nombres_def[idx]
+        col_target = col_m1 if idx < 6 else col_m2
+        with col_target:
+            with st.container(border=True):
+                c_mes_nom, c_mes_ing, c_mes_gas = st.columns([1.2, 1.4, 1.4])
+                with c_mes_nom:
+                    nom_m = st.text_input(f"Mes {idx+1}", value=m_default, key=f"c_nom_{idx}")
+                with c_mes_ing:
+                    ing_m = st.number_input("Ingresos (¢)", value=525000.0, step=5000.0, key=f"c_ing_{idx}")
+                with c_mes_gas:
+                    gas_m = st.number_input("Gastos (¢)", value=125000.0, step=5000.0, key=f"c_gas_{idx}")
+                meses_custom.append({'mes': nom_m, 'ingreso': ing_m, 'gasto': gas_m})
+                suma_ingresos_hoja += ing_m
+                suma_gastos_hoja += gas_m
+
+    st.caption(f"💡 Suma acumulada en la tabla mensual: **Ingresos ¢{suma_ingresos_hoja:,.2f}** | **Gastos ¢{suma_gastos_hoja:,.2f}** | **Neto ¢{(suma_ingresos_hoja - suma_gastos_hoja):,.2f}**")
+
+    st.markdown("---")
+    st.subheader("C. Período del Estudio y Montos para el Reporte")
+    col_f1, col_f2 = st.columns(2)
+    with col_f1:
+        fecha_estudio_inicio = st.text_input("Fecha inicio del estudio:", "01 de enero de 2025")
+    with col_f2:
+        fecha_estudio_fin = st.text_input("Fecha fin del estudio:", "31 de diciembre de 2025")
+
+    col_an1, col_an2, col_an3 = st.columns(3)
+    with col_an1:
+        ingreso_bruto_anual = st.number_input("Ingresos Brutos anuales (¢):", value=float(suma_ingresos_hoja), step=10000.0)
+    with col_an2:
+        gastos_brutos_anual = st.number_input("Gastos Brutos anuales (¢):", value=float(suma_gastos_hoja), step=10000.0)
+    with col_an3:
+        ingreso_neto_anual = ingreso_bruto_anual - gastos_brutos_anual
+        st.metric("Ingresos Netos anuales (Diferencia)", f"¢{ingreso_neto_anual:,.2f}")
+
+    # Cálculo automático de promedios mensuales dividiendo entre los meses del estudio
+    ingreso_bruto_mensual = ingreso_bruto_anual / cantidad_meses
+    gastos_mensuales = gastos_brutos_anual / cantidad_meses
+    ingreso_neto_mensual = ingreso_neto_anual / cantidad_meses
+
+    col_pr1, col_pr2, col_pr3 = st.columns(3)
+    with col_pr1:
+        st.metric(f"Ingresos Brutos promedios mensuales (÷{cantidad_meses})", f"¢{ingreso_bruto_mensual:,.2f}")
+    with col_pr2:
+        st.metric(f"Gastos promedios mensuales (÷{cantidad_meses})", f"¢{gastos_mensuales:,.2f}")
+    with col_pr3:
+        st.metric(f"Ingresos Netos promedios mensuales (÷{cantidad_meses})", f"¢{ingreso_neto_mensual:,.2f}")
+
+    ingreso_neto_letras = st.text_input("Ingreso Neto Promedio Mensual en Letras:", "Cuatrocientos Mil colones")
+
+    st.markdown("---")
+    st.subheader("D. Lugar y Fecha de Emisión")
+    col_e1, col_e2, col_e3, col_e4 = st.columns(4)
+    with col_e1:
+        ciudad_emision = st.text_input("Ciudad de Emisión:", "San José")
+    with col_e2:
+        dia_emision = st.text_input("Día:", "15")
+    with col_e3:
+        mes_emision = st.text_input("Mes:", "noviembre")
+    with col_e4:
+        anio_emision = st.text_input("Año:", "2026")
 
     datos = {
-        'destinatario': destinatario, 'nombre_persona': nombre_persona, 'cedula': cedula,
-        'estado_civil': estado_civil, 'detalles_actividad': detalles_actividad, 'direccion': direccion,
-        'apellidos_persona': apellidos_persona, 'tiempo_actividad': tiempo_actividad,
-        'documentos_revisados': documentos_revisados, 'ingreso_bruto': ingreso_bruto,
-        'gastos': gastos, 'ingreso_neto': ingreso_neto, 'ingreso_neto_letras': ingreso_neto_letras,
-        'periodo': periodo, 'ciudad_emision': ciudad_emision, 'dia_emision': dia_emision,
+        'destinatario': destinatario, 'tratamiento': tratamiento, 'nombre_persona': nombre_persona,
+        'apellidos_persona': apellidos_persona, 'cedula': cedula, 'estado_civil': estado_civil,
+        'inscrito_tributacion': inscrito_tributacion, 'regimen_tributario': regimen_tributario,
+        'detalles_actividad': detalles_actividad, 'tiempo_actividad': tiempo_actividad,
+        'direccion': direccion, 'documentos_revisados': documentos_revisados,
+        'fecha_estudio_inicio': fecha_estudio_inicio, 'fecha_estudio_fin': fecha_estudio_fin,
+        'cantidad_meses': int(cantidad_meses),
+        'ingreso_bruto_anual': ingreso_bruto_anual, 'gastos_brutos_anual': gastos_brutos_anual,
+        'ingreso_neto_anual': ingreso_neto_anual,
+        'ingreso_bruto_mensual': ingreso_bruto_mensual, 'gastos_mensuales': gastos_mensuales,
+        'ingreso_neto_mensual': ingreso_neto_mensual, 'ingreso_neto_letras': ingreso_neto_letras,
+        'ciudad_emision': ciudad_emision, 'dia_emision': dia_emision,
         'mes_emision': mes_emision, 'anio_emision': anio_emision,
         'nombre_contador': nombre_contador, 'carne_contador': carne_contador,
         'nota_gastos': nota_gastos
@@ -712,7 +865,7 @@ if opcion == "1. Elaboración de Constancia de Salarios / Ingresos":
 
         guardar_en_historial(
             "Constancia de Ingresos", nombre_persona, cedula, destinatario,
-            ingreso_bruto, gastos, ingreso_neto, datos, meses_custom,
+            ingreso_bruto_mensual, gastos_mensuales, ingreso_neto_mensual, datos, meses_custom,
             buf_word.getvalue(), buf_pdf.getvalue(), buf_excel.getvalue()
         )
         st.session_state['constancia_lista'] = {
@@ -751,66 +904,112 @@ if opcion == "1. Elaboración de Constancia de Salarios / Ingresos":
 # --- MÓDULO 2: CERTIFICACIÓN DE INGRESOS ---
 elif opcion == "2. Certificación de Ingresos":
     st.title("2. Certificación de Ingresos")
-    st.info("Generación de certificaciones en Word, PDF y Hoja de Trabajo Excel con respaldo automático en el histórico.")
+    st.info("Generación de certificaciones en Word, PDF y Hoja de Trabajo Excel con respaldo automático.")
 
+    st.subheader("A. Datos de la Empresa / Contribuyente")
     col1, col2 = st.columns(2)
     with col1:
         destinatario = st.text_input("Destinatario:", "BAC")
         nombre_empresa = st.text_input("Razón Social / Empresa:", "MIRACOST SOCIEDAD DE RESPONSABILIDAD LIMITADA")
-        cedula_juridica = st.text_input("Cédula Jurídica:", "3-102-803062")
+        cedula_juridica = st.text_input("Cédula Jurídica / Física:", "3-102-803062")
         num_actividad = st.text_input("Nº Actividad Tributaria:", "523102")
         desc_actividad = st.text_input("Descripción Actividad:", "Venta al por menor de Cosméticos y Perfumes")
-        direccion = st.text_input("Dirección:", "Heredia, Ulloa (Barreal) Ciudad Cariari, Los Arcos rotonda 7 casa 170")
 
     with col2:
+        direccion = st.text_input("Dirección:", "Heredia, Ulloa (Barreal) Ciudad Cariari, Los Arcos rotonda 7 casa 170")
         fecha_inicio_actividad = st.text_input("Fecha Inicio Actividad:", "06-11-2024")
-        tiempo_actividad = st.text_input("Tiempo de Actividad:", "11 mes")
+        tiempo_actividad = st.text_input("Tiempo de Actividad:", "11 meses")
         regimen = st.text_input("Régimen Tributario:", "simplificado")
-        periodo_inicio = st.text_input("Período Inicio:", "01-01-2025")
-        periodo_fin = st.text_input("Período Fin:", "31-08-2025")
-        ingreso_bruto = st.number_input("Ingreso Bruto Promedio Mensual (¢):", value=199985.20, step=1000.0)
-        gastos = st.number_input("Gastos Promedio Mensuales (¢):", value=58372.00, step=1000.0)
-        ingreso_neto = ingreso_bruto - gastos
-        st.metric("Ingreso Neto Promedio Calculado", f"¢{ingreso_neto:,.2f}")
+
+    st.markdown("---")
+    st.subheader("B. Desglose Mensual para Hoja de Trabajo (Hasta 12 Meses)")
+    cantidad_meses_cert = st.number_input("Cantidad de meses que comprende el estudio:", min_value=1, max_value=12, value=12, step=1, key="cant_m_cert")
+    nota_gastos = st.text_input(
+        "Nota sobre principales gastos (Hoja de Trabajo):",
+        "Los principales gastos están conformados por combustible, utiles de oficina, teléfono y administrativos",
+        key="nota_cert"
+    )
+
+    meses_custom_cert = []
+    suma_ingresos_cert = 0.0
+    suma_gastos_cert = 0.0
+
+    col_m1, col_m2 = st.columns(2)
+    for idx in range(int(cantidad_meses_cert)):
+        m_default = meses_nombres_def[idx]
+        col_target = col_m1 if idx < 6 else col_m2
+        with col_target:
+            with st.container(border=True):
+                c_mes_nom, c_mes_ing, c_mes_gas = st.columns([1.2, 1.4, 1.4])
+                with c_mes_nom:
+                    nom_m = st.text_input(f"Mes {idx+1}", value=m_default, key=f"cert_nom_{idx}")
+                with c_mes_ing:
+                    ing_m = st.number_input("Ingresos (¢)", value=199985.20, step=1000.0, key=f"cert_ing_{idx}")
+                with c_mes_gas:
+                    gas_m = st.number_input("Gastos (¢)", value=58372.00, step=1000.0, key=f"cert_gas_{idx}")
+                meses_custom_cert.append({'mes': nom_m, 'ingreso': ing_m, 'gasto': gas_m})
+                suma_ingresos_cert += ing_m
+                suma_gastos_cert += gas_m
+
+    st.caption(f"💡 Suma acumulada en la tabla mensual: **Ingresos ¢{suma_ingresos_cert:,.2f}** | **Gastos ¢{suma_gastos_cert:,.2f}** | **Neto ¢{(suma_ingresos_cert - suma_gastos_cert):,.2f}**")
+
+    st.markdown("---")
+    st.subheader("C. Período del Estudio y Montos para el Reporte")
+    col_f1, col_f2 = st.columns(2)
+    with col_f1:
+        fecha_estudio_inicio = st.text_input("Fecha inicio del estudio:", "01 de enero de 2025", key="f_ini_cert")
+    with col_f2:
+        fecha_estudio_fin = st.text_input("Fecha fin del estudio:", "31 de diciembre de 2025", key="f_fin_cert")
+
+    col_an1, col_an2, col_an3 = st.columns(3)
+    with col_an1:
+        ingreso_bruto_anual = st.number_input("Ingresos Brutos anuales (¢):", value=float(suma_ingresos_cert), step=10000.0, key="iba_cert")
+    with col_an2:
+        gastos_brutos_anual = st.number_input("Gastos Brutos anuales (¢):", value=float(suma_gastos_cert), step=10000.0, key="gba_cert")
+    with col_an3:
+        ingreso_neto_anual = ingreso_bruto_anual - gastos_brutos_anual
+        st.metric("Ingresos Netos anuales (Diferencia)", f"¢{ingreso_neto_anual:,.2f}")
+
+    ingreso_bruto_mensual = ingreso_bruto_anual / cantidad_meses_cert
+    gastos_mensuales = gastos_brutos_anual / cantidad_meses_cert
+    ingreso_neto_mensual = ingreso_neto_anual / cantidad_meses_cert
+
+    col_pr1, col_pr2, col_pr3 = st.columns(3)
+    with col_pr1:
+        st.metric(f"Ingresos Brutos promedios mensuales (÷{cantidad_meses_cert})", f"¢{ingreso_bruto_mensual:,.2f}")
+    with col_pr2:
+        st.metric(f"Gastos promedios mensuales (÷{cantidad_meses_cert})", f"¢{gastos_mensuales:,.2f}")
+    with col_pr3:
+        st.metric(f"Ingresos Netos promedios mensuales (÷{cantidad_meses_cert})", f"¢{ingreso_neto_mensual:,.2f}")
 
     col_a, col_b = st.columns(2)
     with col_a:
-        ingreso_bruto_letras = st.text_input("Ingreso Bruto en Letras:", "Ciento Noventa y nueve mil novecientos ochenta y cinco con 20/100")
+        ingreso_bruto_letras = st.text_input("Ingreso Bruto Promedio Mensual en Letras:", "Ciento Noventa y nueve mil novecientos ochenta y cinco con 20/100")
     with col_b:
-        ingreso_neto_letras = st.text_input("Ingreso Neto en Letras:", "Ciento cuarenta y un mil seiscientos trece con 20-100.")
+        ingreso_neto_letras = st.text_input("Ingreso Neto Promedio Mensual en Letras:", "Ciento cuarenta y un mil seiscientos trece con 20/100")
 
-    col_c, col_d, col_e = st.columns(3)
+    st.markdown("---")
+    st.subheader("D. Lugar y Fecha de Emisión")
+    col_c, col_d, col_e, col_f = st.columns(4)
     with col_c:
         ciudad_emision = st.text_input("Ciudad de Emisión:", "Heredia")
     with col_d:
         dia_emision = st.text_input("Día:", "06")
     with col_e:
         mes_emision = st.text_input("Mes:", "Setiembre")
-        anio_emision = st.text_input("Año:", "2025")
-
-    st.markdown("---")
-    st.subheader("📊 Hoja de Trabajo Excel - Desglose Mensual")
-    nota_gastos = st.text_input(
-        "Nota sobre principales gastos:",
-        "Los principales gastos están conformados por combustible, utiles de oficina, teléfono y administrativos"
-    )
-
-    with st.expander("👁️ Ver / Editar tabla mensual de la Hoja de Trabajo"):
-        meses_custom = []
-        col_m1, col_m2 = st.columns(2)
-        for idx, m_nombre in enumerate(meses_nombres_def):
-            col_target = col_m1 if idx < 6 else col_m2
-            with col_target:
-                ing_m = st.number_input(f"Ingreso {m_nombre} (¢)", value=float(ingreso_bruto), key=f"cert_ing_{idx}")
-                gas_m = st.number_input(f"Gasto {m_nombre} (¢)", value=float(gastos), key=f"cert_gas_{idx}")
-                meses_custom.append({'mes': m_nombre, 'ingreso': ing_m, 'gasto': gas_m})
+    with col_f:
+        anio_emision = st.text_input("Año:", "2026")
 
     datos = {
         'destinatario': destinatario, 'nombre_empresa': nombre_empresa, 'cedula_juridica': cedula_juridica,
         'num_actividad': num_actividad, 'desc_actividad': desc_actividad, 'direccion': direccion,
         'fecha_inicio_actividad': fecha_inicio_actividad, 'tiempo_actividad': tiempo_actividad,
-        'regimen': regimen, 'periodo_inicio': periodo_inicio, 'periodo_fin': periodo_fin,
-        'ingreso_bruto': ingreso_bruto, 'gastos': gastos, 'ingreso_neto': ingreso_neto,
+        'regimen': regimen, 'fecha_estudio_inicio': fecha_estudio_inicio, 'fecha_estudio_fin': fecha_estudio_fin,
+        'cantidad_meses': int(cantidad_meses_cert),
+        'ingreso_bruto_anual': ingreso_bruto_anual, 'gastos_brutos_anual': gastos_brutos_anual,
+        'ingreso_neto_anual': ingreso_neto_anual,
+        'ingreso_bruto_mensual': ingreso_bruto_mensual, 'gastos_mensuales': gastos_mensuales,
+        'ingreso_neto_mensual': ingreso_neto_mensual,
         'ingreso_bruto_letras': ingreso_bruto_letras, 'ingreso_neto_letras': ingreso_neto_letras,
         'ciudad_emision': ciudad_emision, 'dia_emision': dia_emision, 'mes_emision': mes_emision,
         'anio_emision': anio_emision, 'nombre_contador': nombre_contador, 'carne_contador': carne_contador,
@@ -820,11 +1019,11 @@ elif opcion == "2. Certificación de Ingresos":
     if st.button("💾 Procesar, Guardar en Histórico y Habilitar Descargas", type="primary"):
         buf_word = generar_docx_certificacion(datos)
         buf_pdf = generar_pdf_certificacion(datos)
-        buf_excel = generar_hoja_trabajo_excel(datos, meses_custom)
+        buf_excel = generar_hoja_trabajo_excel(datos, meses_custom_cert)
 
         guardar_en_historial(
             "Certificación de Ingresos", nombre_empresa, cedula_juridica, destinatario,
-            ingreso_bruto, gastos, ingreso_neto, datos, meses_custom,
+            ingreso_bruto_mensual, gastos_mensuales, ingreso_neto_mensual, datos, meses_custom_cert,
             buf_word.getvalue(), buf_pdf.getvalue(), buf_excel.getvalue()
         )
         st.session_state['certificacion_lista'] = {
