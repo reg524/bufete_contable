@@ -12,12 +12,12 @@ from docx import Document
 from docx.shared import Pt, Inches, RGBColor
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.enum.table import WD_TABLE_ALIGNMENT
-from docx.oxml import OxmlElement, parse_xml
-from docx.oxml.ns import nsdecls, qn
+from docx.oxml import parse_xml
+from docx.oxml.ns import nsdecls
 from reportlab.lib.pagesizes import letter
 from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, Image as RLImage
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
-from reportlab.lib.enums import TA_CENTER, TA_JUSTIFY, TA_LEFT, TA_RIGHT
+from reportlab.lib.enums import TA_CENTER, TA_JUSTIFY, TA_LEFT
 from reportlab.lib import colors
 
 st.set_page_config(page_title="Bufete Contable", page_icon="⚖️", layout="wide")
@@ -70,6 +70,31 @@ def guardar_en_historial(tipo_doc, cliente, cedula, destinatario, bruto, gastos,
     conn.commit()
     conn.close()
 
+def actualizar_en_historial(reg_id, tipo_doc, cliente, cedula, destinatario, bruto, gastos, neto, datos_dict, meses_list, docx_bytes, pdf_bytes, xlsx_bytes):
+    conn = sqlite3.connect(DB_PATH)
+    c = conn.cursor()
+    fecha_actual = datetime.now().strftime("%Y-%m-%d %H:%M:%S") + " (Editado)"
+    c.execute('''
+        UPDATE documentos_historial
+        SET fecha_registro = ?, tipo_documento = ?, cliente_nombre = ?, cedula = ?, destinatario = ?,
+            ingreso_bruto = ?, gastos = ?, ingreso_neto = ?, datos_json = ?, meses_json = ?,
+            archivo_docx = ?, archivo_pdf = ?, archivo_xlsx = ?
+        WHERE id = ?
+    ''', (
+        fecha_actual, tipo_doc, cliente, cedula, destinatario,
+        bruto, gastos, neto, json.dumps(datos_dict, ensure_ascii=False), json.dumps(meses_list, ensure_ascii=False),
+        docx_bytes, pdf_bytes, xlsx_bytes, reg_id
+    ))
+    conn.commit()
+    conn.close()
+
+def eliminar_registro_historial(reg_id):
+    conn = sqlite3.connect(DB_PATH)
+    c = conn.cursor()
+    c.execute('DELETE FROM documentos_historial WHERE id = ?', (reg_id,))
+    conn.commit()
+    conn.close()
+
 def obtener_historial():
     conn = sqlite3.connect(DB_PATH)
     c = conn.cursor()
@@ -81,6 +106,24 @@ def obtener_historial():
     rows = c.fetchall()
     conn.close()
     return rows
+
+def obtener_datos_completos_registro(reg_id):
+    conn = sqlite3.connect(DB_PATH)
+    c = conn.cursor()
+    c.execute('''
+        SELECT id, tipo_documento, datos_json, meses_json
+        FROM documentos_historial WHERE id = ?
+    ''', (reg_id,))
+    row = c.fetchone()
+    conn.close()
+    if row:
+        return {
+            'id': row[0],
+            'tipo_documento': row[1],
+            'datos': json.loads(row[2]) if row[2] else {},
+            'meses': json.loads(row[3]) if row[3] else []
+        }
+    return None
 
 def obtener_archivos_registro(reg_id):
     conn = sqlite3.connect(DB_PATH)
@@ -335,7 +378,6 @@ def obtener_tratamiento_textos(tratamiento):
         return "el señor", "El señor", "vecino", "inscrito"
 
 def configurar_estilo_profesional_docx(doc):
-    """Aplica tipografía profesional Georgia y colores ejecutivos a todo el documento Word."""
     style_normal = doc.styles['Normal']
     style_normal.font.name = 'Georgia'
     style_normal.font.size = Pt(11)
@@ -358,7 +400,6 @@ def agregar_borde_inferior_celda_docx(cell, color_hex="1B365D", sz="12"):
     tcPr.append(tcBorders)
 
 def estilizar_tabla_financiera_docx(table):
-    """Da formato ejecutivo limpio con bordes horizontales sutiles y sombreado en la fila final."""
     table.alignment = WD_TABLE_ALIGNMENT.CENTER
     for idx, row in enumerate(table.rows):
         is_last = (idx == len(table.rows) - 1)
@@ -391,7 +432,6 @@ def estilizar_tabla_financiera_docx(table):
                         r.font.color.rgb = RGBColor(27, 54, 93)
 
 def agregar_encabezado_corporativo_docx(doc, datos):
-    """Inserta leyenda profesional a la izquierda y logo del bufete al lado derecho."""
     section = doc.sections[0]
     header = section.header
     p_init = header.paragraphs[0]
@@ -439,7 +479,6 @@ def agregar_encabezado_corporativo_docx(doc, datos):
             pass
 
 def construir_tabla_encabezado_pdf(datos, styles):
-    """Construye el bloque superior del PDF con leyenda a la izquierda y logo a la derecha."""
     style_hdr_name = ParagraphStyle(
         'HdrName', parent=styles['Normal'], fontName='Times-Bold', fontSize=11.5,
         leading=14, textColor=colors.HexColor("#1B365D")
@@ -543,7 +582,6 @@ def generar_docx_constancia(datos):
         f"({datos['cantidad_meses']} meses), obteniendo los siguientes resultados anuales:"
     )
 
-    # Tabla 1: Montos Anuales
     table_anual = doc.add_table(rows=3, cols=2)
     filas_anuales = [
         ("Ingresos Brutos anuales", f"¢ {datos['ingreso_bruto_anual']:,.2f}"),
@@ -568,7 +606,6 @@ def generar_docx_constancia(datos):
         f"(ingreso neto promedio mensual de ¢{datos['ingreso_neto_mensual']:,.2f}, {datos['ingreso_neto_letras']}):"
     )
 
-    # Tabla 2: Promedios Mensuales
     table_mensual = doc.add_table(rows=3, cols=2)
     filas_mensuales = [
         ("Ingresos Brutos promedios mensuales", f"¢ {datos['ingreso_bruto_mensual']:,.2f}"),
@@ -751,7 +788,6 @@ def generar_docx_certificacion(datos):
         f"obteniendo los siguientes resultados anuales:"
     )
 
-    # Tabla 1: Montos Anuales
     table_anual = doc.add_table(rows=3, cols=2)
     filas_anuales = [
         ("Ingresos Brutos anuales", f"¢ {datos['ingreso_bruto_anual']:,.2f}"),
@@ -777,7 +813,6 @@ def generar_docx_certificacion(datos):
         f"e ingreso neto promedio mensual de ¢{datos['ingreso_neto_mensual']:,.2f}, {datos['ingreso_neto_letras']}):"
     )
 
-    # Tabla 2: Promedios Mensuales
     table_mensual = doc.add_table(rows=3, cols=2)
     filas_mensuales = [
         ("Ingresos Brutos promedios mensuales", f"¢ {datos['ingreso_bruto_mensual']:,.2f}"),
@@ -914,14 +949,21 @@ def generar_pdf_certificacion(datos):
 # 5. INTERFAZ GRÁFICA STREAMLIT
 # ==========================================
 st.sidebar.title("Módulos del Sistema")
-opcion = st.sidebar.radio(
-    "Seleccione el Menú:",
-    (
-        "1. Elaboración de Constancia de Salarios / Ingresos",
-        "2. Certificación de Ingresos",
-        "3. Histórico y Respaldos (Backup)"
-    )
-)
+opciones_menu = [
+    "1. Elaboración de Constancia de Salarios / Ingresos",
+    "2. Certificación de Ingresos",
+    "3. Histórico y Respaldos (Backup)"
+]
+
+# Detectar si hay una edición activa en memoria para sugerir o mantener la pestaña
+if 'editando_registro' in st.session_state and st.session_state['editando_registro'] is not None:
+    reg_edit = st.session_state['editando_registro']
+    st.sidebar.warning(f"✏️ Editando registro #{reg_edit['id']}")
+    if st.sidebar.button("❌ Cancelar Edición"):
+        st.session_state['editando_registro'] = None
+        st.rerun()
+
+opcion = st.sidebar.radio("Seleccione el Menú:", opciones_menu)
 
 st.sidebar.markdown("---")
 st.sidebar.subheader("Datos del Encabezado y Firma")
@@ -950,37 +992,52 @@ meses_nombres_def = [
 # --- MÓDULO 1: CONSTANCIA DE INGRESOS ---
 if opcion == "1. Elaboración de Constancia de Salarios / Ingresos":
     st.title("1. Elaboración de Constancia de Salarios / Ingresos")
-    st.info("Generación de constancias en Word, PDF y Hoja de Trabajo Excel con encabezado corporativo y respaldo automático.")
+
+    # Cargar valores si estamos editando una constancia del histórico
+    edit_data = {}
+    edit_meses = []
+    edit_id = None
+    if 'editando_registro' in st.session_state and st.session_state['editando_registro'] is not None:
+        if "Constancia" in st.session_state['editando_registro']['tipo_documento']:
+            edit_id = st.session_state['editando_registro']['id']
+            edit_data = st.session_state['editando_registro']['datos']
+            edit_meses = st.session_state['editando_registro']['meses']
+            st.warning(f"✏️ **MODO EDICIÓN ACTIVO (Registro #{edit_id})**: Modifique los datos necesarios y presione el botón de guardar al final.")
 
     st.subheader("A. Datos Personales y Situación Tributaria")
     col1, col2 = st.columns(2)
     with col1:
-        destinatario = st.text_input("Destinatario:", "I.N.S")
-        tratamiento = st.selectbox("Tratamiento:", ["Señor", "Señora", "Señorita"])
-        nombre_persona = st.text_input("Nombre Completo:", "ENYER FRANCISCO CHAVERRI MEZA")
-        apellidos_persona = st.text_input("Apellidos de Referencia:", "Chaverri Meza")
-        cedula = st.text_input("Número de Cédula:", "1-1906-0926")
-        estado_civil = st.text_input("Estado Civil / Condición:", "mayor, soltero")
+        destinatario = st.text_input("Destinatario:", edit_data.get('destinatario', "I.N.S"))
+        opciones_trat = ["Señor", "Señora", "Señorita"]
+        idx_trat = opciones_trat.index(edit_data['tratamiento']) if edit_data.get('tratamiento') in opciones_trat else 0
+        tratamiento = st.selectbox("Tratamiento:", opciones_trat, index=idx_trat)
+        nombre_persona = st.text_input("Nombre Completo:", edit_data.get('nombre_persona', "ENYER FRANCISCO CHAVERRI MEZA"))
+        apellidos_persona = st.text_input("Apellidos de Referencia:", edit_data.get('apellidos_persona', "Chaverri Meza"))
+        cedula = st.text_input("Número de Cédula:", edit_data.get('cedula', "1-1906-0926"))
+        estado_civil = st.text_input("Estado Civil / Condición:", edit_data.get('estado_civil', "mayor, soltero"))
 
     with col2:
-        inscrito_tributacion = st.selectbox(
-            "¿Está inscrito(a) ante Tributación Directa?",
-            ["No, actividad informal sin registros en Tributación Directa", "Sí, inscrito(a) ante Tributación Directa"]
-        )
+        opciones_trib = [
+            "No, actividad informal sin registros en Tributación Directa",
+            "Sí, inscrito(a) ante Tributación Directa"
+        ]
+        idx_trib = opciones_trib.index(edit_data['inscrito_tributacion']) if edit_data.get('inscrito_tributacion') in opciones_trib else 0
+        inscrito_tributacion = st.selectbox("¿Está inscrito(a) ante Tributación Directa?", opciones_trib, index=idx_trib)
         regimen_tributario = ""
         if inscrito_tributacion == "Sí, inscrito(a) ante Tributación Directa":
-            regimen_tributario = st.text_input("Régimen Tributario en que está inscrito(a):", "Régimen Simplificado / Tradicional")
-        detalles_actividad = st.text_input("Actividades Desempeñadas:", "limpieza de carros, mensajería y en Uber")
-        tiempo_actividad = st.text_input("Tiempo en la Actividad:", "1 año")
-        direccion = st.text_input("Dirección:", "San José, Santa Ana, Brasil urbanización las promesas calle 94A")
-        documentos_revisados = st.text_area("Documentos Revisados:", "facturas de Gastos, entrevista con el solicitante, además en análisis en el mercado de esta actividad")
+            regimen_tributario = st.text_input("Régimen Tributario en que está inscrito(a):", edit_data.get('regimen_tributario', "Régimen Simplificado / Tradicional"))
+        detalles_actividad = st.text_input("Actividades Desempeñadas:", edit_data.get('detalles_actividad', "limpieza de carros, mensajería y en Uber"))
+        tiempo_actividad = st.text_input("Tiempo en la Actividad:", edit_data.get('tiempo_actividad', "1 año"))
+        direccion = st.text_input("Dirección:", edit_data.get('direccion', "San José, Santa Ana, Brasil urbanización las promesas calle 94A"))
+        documentos_revisados = st.text_area("Documentos Revisados:", edit_data.get('documentos_revisados', "facturas de Gastos, entrevista con el solicitante, además en análisis en el mercado de esta actividad"))
 
     st.markdown("---")
     st.subheader("B. Desglose Mensual para Hoja de Trabajo (Hasta 12 Meses)")
-    cantidad_meses = st.number_input("Cantidad de meses que comprende el estudio:", min_value=1, max_value=12, value=12, step=1)
+    default_cant_m = int(edit_data.get('cantidad_meses', len(edit_meses) if edit_meses else 12))
+    cantidad_meses = st.number_input("Cantidad de meses que comprende el estudio:", min_value=1, max_value=12, value=default_cant_m, step=1)
     nota_gastos = st.text_input(
         "Nota sobre principales gastos (Hoja de Trabajo):",
-        "Los principales gastos están conformados por combustible, utiles de oficina, teléfono y administrativos"
+        edit_data.get('nota_gastos', "Los principales gastos están conformados por combustible, utiles de oficina, teléfono y administrativos")
     )
 
     meses_custom = []
@@ -989,17 +1046,25 @@ if opcion == "1. Elaboración de Constancia de Salarios / Ingresos":
 
     col_m1, col_m2 = st.columns(2)
     for idx in range(int(cantidad_meses)):
-        m_default = meses_nombres_def[idx]
+        if idx < len(edit_meses):
+            m_default = edit_meses[idx].get('mes', meses_nombres_def[idx])
+            ing_default = float(edit_meses[idx].get('ingreso', 525000.0))
+            gas_default = float(edit_meses[idx].get('gasto', 125000.0))
+        else:
+            m_default = meses_nombres_def[idx]
+            ing_default = 525000.0
+            gas_default = 125000.0
+
         col_target = col_m1 if idx < 6 else col_m2
         with col_target:
             with st.container(border=True):
                 c_mes_nom, c_mes_ing, c_mes_gas = st.columns([1.2, 1.4, 1.4])
                 with c_mes_nom:
-                    nom_m = st.text_input(f"Mes {idx+1}", value=m_default, key=f"c_nom_{idx}")
+                    nom_m = st.text_input(f"Mes {idx+1}", value=m_default, key=f"c_nom_{edit_id}_{idx}")
                 with c_mes_ing:
-                    ing_m = st.number_input("Ingresos (¢)", value=525000.0, step=5000.0, key=f"c_ing_{idx}")
+                    ing_m = st.number_input("Ingresos (¢)", value=ing_default, step=5000.0, key=f"c_ing_{edit_id}_{idx}")
                 with c_mes_gas:
-                    gas_m = st.number_input("Gastos (¢)", value=125000.0, step=5000.0, key=f"c_gas_{idx}")
+                    gas_m = st.number_input("Gastos (¢)", value=gas_default, step=5000.0, key=f"c_gas_{edit_id}_{idx}")
                 meses_custom.append({'mes': nom_m, 'ingreso': ing_m, 'gasto': gas_m})
                 suma_ingresos_hoja += ing_m
                 suma_gastos_hoja += gas_m
@@ -1010,15 +1075,17 @@ if opcion == "1. Elaboración de Constancia de Salarios / Ingresos":
     st.subheader("C. Período del Estudio y Montos para el Reporte")
     col_f1, col_f2 = st.columns(2)
     with col_f1:
-        fecha_estudio_inicio = st.text_input("Fecha inicio del estudio:", "01 de enero de 2025")
+        fecha_estudio_inicio = st.text_input("Fecha inicio del estudio:", edit_data.get('fecha_estudio_inicio', "01 de enero de 2025"))
     with col_f2:
-        fecha_estudio_fin = st.text_input("Fecha fin del estudio:", "31 de diciembre de 2025")
+        fecha_estudio_fin = st.text_input("Fecha fin del estudio:", edit_data.get('fecha_estudio_fin', "31 de diciembre de 2025"))
 
     col_an1, col_an2, col_an3 = st.columns(3)
     with col_an1:
-        ingreso_bruto_anual = st.number_input("Ingresos Brutos anuales (¢):", value=float(suma_ingresos_hoja), step=10000.0)
+        val_iba = float(edit_data['ingreso_bruto_anual']) if 'ingreso_bruto_anual' in edit_data and edit_id else float(suma_ingresos_hoja)
+        ingreso_bruto_anual = st.number_input("Ingresos Brutos anuales (¢):", value=val_iba, step=10000.0)
     with col_an2:
-        gastos_brutos_anual = st.number_input("Gastos Brutos anuales (¢):", value=float(suma_gastos_hoja), step=10000.0)
+        val_gba = float(edit_data['gastos_brutos_anual']) if 'gastos_brutos_anual' in edit_data and edit_id else float(suma_gastos_hoja)
+        gastos_brutos_anual = st.number_input("Gastos Brutos anuales (¢):", value=val_gba, step=10000.0)
     with col_an3:
         ingreso_neto_anual = ingreso_bruto_anual - gastos_brutos_anual
         st.metric("Ingresos Netos anuales (Diferencia)", f"¢{ingreso_neto_anual:,.2f}")
@@ -1035,19 +1102,19 @@ if opcion == "1. Elaboración de Constancia de Salarios / Ingresos":
     with col_pr3:
         st.metric(f"Ingresos Netos promedios mensuales (÷{cantidad_meses})", f"¢{ingreso_neto_mensual:,.2f}")
 
-    ingreso_neto_letras = st.text_input("Ingreso Neto Promedio Mensual en Letras:", "Cuatrocientos Mil colones")
+    ingreso_neto_letras = st.text_input("Ingreso Neto Promedio Mensual en Letras:", edit_data.get('ingreso_neto_letras', "Cuatrocientos Mil colones"))
 
     st.markdown("---")
     st.subheader("D. Lugar y Fecha de Emisión")
     col_e1, col_e2, col_e3, col_e4 = st.columns(4)
     with col_e1:
-        ciudad_emision = st.text_input("Ciudad de Emisión:", "San Pedro de Poás")
+        ciudad_emision = st.text_input("Ciudad de Emisión:", edit_data.get('ciudad_emision', "San Pedro de Poás"))
     with col_e2:
-        dia_emision = st.text_input("Día:", "15")
+        dia_emision = st.text_input("Día:", edit_data.get('dia_emision', "15"))
     with col_e3:
-        mes_emision = st.text_input("Mes:", "noviembre")
+        mes_emision = st.text_input("Mes:", edit_data.get('mes_emision', "noviembre"))
     with col_e4:
-        anio_emision = st.text_input("Año:", "2026")
+        anio_emision = st.text_input("Año:", edit_data.get('anio_emision', "2026"))
 
     datos = {
         'destinatario': destinatario, 'tratamiento': tratamiento, 'nombre_persona': nombre_persona,
@@ -1068,23 +1135,58 @@ if opcion == "1. Elaboración de Constancia de Salarios / Ingresos":
         'correo_bufete': correo_bufete, 'nota_gastos': nota_gastos
     }
 
-    if st.button("💾 Procesar, Guardar en Histórico y Habilitar Descargas", type="primary"):
-        buf_word = generar_docx_constancia(datos)
-        buf_pdf = generar_pdf_constancia(datos)
-        buf_excel = generar_hoja_trabajo_excel(datos, meses_custom)
+    if edit_id:
+        col_sv1, col_sv2 = st.columns(2)
+        with col_sv1:
+            if st.button(f"💾 Sobrescribir y Actualizar Registro #{edit_id}", type="primary"):
+                buf_word = generar_docx_constancia(datos)
+                buf_pdf = generar_pdf_constancia(datos)
+                buf_excel = generar_hoja_trabajo_excel(datos, meses_custom)
+                actualizar_en_historial(
+                    edit_id, "Constancia de Ingresos", nombre_persona, cedula, destinatario,
+                    ingreso_bruto_mensual, gastos_mensuales, ingreso_neto_mensual, datos, meses_custom,
+                    buf_word.getvalue(), buf_pdf.getvalue(), buf_excel.getvalue()
+                )
+                st.session_state['constancia_lista'] = {
+                    'docx': buf_word.getvalue(), 'pdf': buf_pdf.getvalue(), 'xlsx': buf_excel.getvalue(),
+                    'nombre': nombre_persona.replace(' ', '_')
+                }
+                st.session_state['editando_registro'] = None
+                st.success(f"✅ ¡Registro #{edit_id} actualizado correctamente!")
+        with col_sv2:
+            if st.button("➕ Guardar como un Nuevo Registro"):
+                buf_word = generar_docx_constancia(datos)
+                buf_pdf = generar_pdf_constancia(datos)
+                buf_excel = generar_hoja_trabajo_excel(datos, meses_custom)
+                guardar_en_historial(
+                    "Constancia de Ingresos", nombre_persona, cedula, destinatario,
+                    ingreso_bruto_mensual, gastos_mensuales, ingreso_neto_mensual, datos, meses_custom,
+                    buf_word.getvalue(), buf_pdf.getvalue(), buf_excel.getvalue()
+                )
+                st.session_state['constancia_lista'] = {
+                    'docx': buf_word.getvalue(), 'pdf': buf_pdf.getvalue(), 'xlsx': buf_excel.getvalue(),
+                    'nombre': nombre_persona.replace(' ', '_')
+                }
+                st.session_state['editando_registro'] = None
+                st.success("✅ ¡Guardado como nuevo registro en el Histórico!")
+    else:
+        if st.button("💾 Procesar, Guardar en Histórico y Habilitar Descargas", type="primary"):
+            buf_word = generar_docx_constancia(datos)
+            buf_pdf = generar_pdf_constancia(datos)
+            buf_excel = generar_hoja_trabajo_excel(datos, meses_custom)
 
-        guardar_en_historial(
-            "Constancia de Ingresos", nombre_persona, cedula, destinatario,
-            ingreso_bruto_mensual, gastos_mensuales, ingreso_neto_mensual, datos, meses_custom,
-            buf_word.getvalue(), buf_pdf.getvalue(), buf_excel.getvalue()
-        )
-        st.session_state['constancia_lista'] = {
-            'docx': buf_word.getvalue(),
-            'pdf': buf_pdf.getvalue(),
-            'xlsx': buf_excel.getvalue(),
-            'nombre': nombre_persona.replace(' ', '_')
-        }
-        st.success("✅ ¡Documentos generados con encabezado profesional y respaldados en el Histórico!")
+            guardar_en_historial(
+                "Constancia de Ingresos", nombre_persona, cedula, destinatario,
+                ingreso_bruto_mensual, gastos_mensuales, ingreso_neto_mensual, datos, meses_custom,
+                buf_word.getvalue(), buf_pdf.getvalue(), buf_excel.getvalue()
+            )
+            st.session_state['constancia_lista'] = {
+                'docx': buf_word.getvalue(),
+                'pdf': buf_pdf.getvalue(),
+                'xlsx': buf_excel.getvalue(),
+                'nombre': nombre_persona.replace(' ', '_')
+            }
+            st.success("✅ ¡Documentos generados con encabezado profesional y respaldados en el Histórico!")
 
     if 'constancia_lista' in st.session_state:
         arch = st.session_state['constancia_lista']
@@ -1114,29 +1216,39 @@ if opcion == "1. Elaboración de Constancia de Salarios / Ingresos":
 # --- MÓDULO 2: CERTIFICACIÓN DE INGRESOS ---
 elif opcion == "2. Certificación de Ingresos":
     st.title("2. Certificación de Ingresos")
-    st.info("Generación de certificaciones en Word, PDF y Hoja de Trabajo Excel con encabezado corporativo y respaldo automático.")
+
+    edit_data_c = {}
+    edit_meses_c = []
+    edit_id_c = None
+    if 'editando_registro' in st.session_state and st.session_state['editando_registro'] is not None:
+        if "Certificación" in st.session_state['editando_registro']['tipo_documento']:
+            edit_id_c = st.session_state['editando_registro']['id']
+            edit_data_c = st.session_state['editando_registro']['datos']
+            edit_meses_c = st.session_state['editando_registro']['meses']
+            st.warning(f"✏️ **MODO EDICIÓN ACTIVO (Registro #{edit_id_c})**: Modifique los datos necesarios y presione el botón de guardar al final.")
 
     st.subheader("A. Datos de la Empresa / Contribuyente")
     col1, col2 = st.columns(2)
     with col1:
-        destinatario = st.text_input("Destinatario:", "BAC")
-        nombre_empresa = st.text_input("Razón Social / Empresa:", "MIRACOST SOCIEDAD DE RESPONSABILIDAD LIMITADA")
-        cedula_juridica = st.text_input("Cédula Jurídica / Física:", "3-102-803062")
-        num_actividad = st.text_input("Nº Actividad Tributaria:", "523102")
-        desc_actividad = st.text_input("Descripción Actividad:", "Venta al por menor de Cosméticos y Perfumes")
+        destinatario = st.text_input("Destinatario:", edit_data_c.get('destinatario', "BAC"))
+        nombre_empresa = st.text_input("Razón Social / Empresa:", edit_data_c.get('nombre_empresa', "MIRACOST SOCIEDAD DE RESPONSABILIDAD LIMITADA"))
+        cedula_juridica = st.text_input("Cédula Jurídica / Física:", edit_data_c.get('cedula_juridica', "3-102-803062"))
+        num_actividad = st.text_input("Nº Actividad Tributaria:", edit_data_c.get('num_actividad', "523102"))
+        desc_actividad = st.text_input("Descripción Actividad:", edit_data_c.get('desc_actividad', "Venta al por menor de Cosméticos y Perfumes"))
 
     with col2:
-        direccion = st.text_input("Dirección:", "Heredia, Ulloa (Barreal) Ciudad Cariari, Los Arcos rotonda 7 casa 170")
-        fecha_inicio_actividad = st.text_input("Fecha Inicio Actividad:", "06-11-2024")
-        tiempo_actividad = st.text_input("Tiempo de Actividad:", "11 meses")
-        regimen = st.text_input("Régimen Tributario:", "simplificado")
+        direccion = st.text_input("Dirección:", edit_data_c.get('direccion', "Heredia, Ulloa (Barreal) Ciudad Cariari, Los Arcos rotonda 7 casa 170"))
+        fecha_inicio_actividad = st.text_input("Fecha Inicio Actividad:", edit_data_c.get('fecha_inicio_actividad', "06-11-2024"))
+        tiempo_actividad = st.text_input("Tiempo de Actividad:", edit_data_c.get('tiempo_actividad', "11 meses"))
+        regimen = st.text_input("Régimen Tributario:", edit_data_c.get('regimen', "simplificado"))
 
     st.markdown("---")
     st.subheader("B. Desglose Mensual para Hoja de Trabajo (Hasta 12 Meses)")
-    cantidad_meses_cert = st.number_input("Cantidad de meses que comprende el estudio:", min_value=1, max_value=12, value=12, step=1, key="cant_m_cert")
+    default_cant_mc = int(edit_data_c.get('cantidad_meses', len(edit_meses_c) if edit_meses_c else 12))
+    cantidad_meses_cert = st.number_input("Cantidad de meses que comprende el estudio:", min_value=1, max_value=12, value=default_cant_mc, step=1, key="cant_m_cert")
     nota_gastos = st.text_input(
         "Nota sobre principales gastos (Hoja de Trabajo):",
-        "Los principales gastos están conformados por combustible, utiles de oficina, teléfono y administrativos",
+        edit_data_c.get('nota_gastos', "Los principales gastos están conformados por combustible, utiles de oficina, teléfono y administrativos"),
         key="nota_cert"
     )
 
@@ -1146,17 +1258,25 @@ elif opcion == "2. Certificación de Ingresos":
 
     col_m1, col_m2 = st.columns(2)
     for idx in range(int(cantidad_meses_cert)):
-        m_default = meses_nombres_def[idx]
+        if idx < len(edit_meses_c):
+            m_default = edit_meses_c[idx].get('mes', meses_nombres_def[idx])
+            ing_default = float(edit_meses_c[idx].get('ingreso', 199985.20))
+            gas_default = float(edit_meses_c[idx].get('gasto', 58372.00))
+        else:
+            m_default = meses_nombres_def[idx]
+            ing_default = 199985.20
+            gas_default = 58372.00
+
         col_target = col_m1 if idx < 6 else col_m2
         with col_target:
             with st.container(border=True):
                 c_mes_nom, c_mes_ing, c_mes_gas = st.columns([1.2, 1.4, 1.4])
                 with c_mes_nom:
-                    nom_m = st.text_input(f"Mes {idx+1}", value=m_default, key=f"cert_nom_{idx}")
+                    nom_m = st.text_input(f"Mes {idx+1}", value=m_default, key=f"cert_nom_{edit_id_c}_{idx}")
                 with c_mes_ing:
-                    ing_m = st.number_input("Ingresos (¢)", value=199985.20, step=1000.0, key=f"cert_ing_{idx}")
+                    ing_m = st.number_input("Ingresos (¢)", value=ing_default, step=1000.0, key=f"cert_ing_{edit_id_c}_{idx}")
                 with c_mes_gas:
-                    gas_m = st.number_input("Gastos (¢)", value=58372.00, step=1000.0, key=f"cert_gas_{idx}")
+                    gas_m = st.number_input("Gastos (¢)", value=gas_default, step=1000.0, key=f"cert_gas_{edit_id_c}_{idx}")
                 meses_custom_cert.append({'mes': nom_m, 'ingreso': ing_m, 'gasto': gas_m})
                 suma_ingresos_cert += ing_m
                 suma_gastos_cert += gas_m
@@ -1167,15 +1287,17 @@ elif opcion == "2. Certificación de Ingresos":
     st.subheader("C. Período del Estudio y Montos para el Reporte")
     col_f1, col_f2 = st.columns(2)
     with col_f1:
-        fecha_estudio_inicio = st.text_input("Fecha inicio del estudio:", "01 de enero de 2025", key="f_ini_cert")
+        fecha_estudio_inicio = st.text_input("Fecha inicio del estudio:", edit_data_c.get('fecha_estudio_inicio', "01 de enero de 2025"), key="f_ini_cert")
     with col_f2:
-        fecha_estudio_fin = st.text_input("Fecha fin del estudio:", "31 de diciembre de 2025", key="f_fin_cert")
+        fecha_estudio_fin = st.text_input("Fecha fin del estudio:", edit_data_c.get('fecha_estudio_fin', "31 de diciembre de 2025"), key="f_fin_cert")
 
     col_an1, col_an2, col_an3 = st.columns(3)
     with col_an1:
-        ingreso_bruto_anual = st.number_input("Ingresos Brutos anuales (¢):", value=float(suma_ingresos_cert), step=10000.0, key="iba_cert")
+        val_ibac = float(edit_data_c['ingreso_bruto_anual']) if 'ingreso_bruto_anual' in edit_data_c and edit_id_c else float(suma_ingresos_cert)
+        ingreso_bruto_anual = st.number_input("Ingresos Brutos anuales (¢):", value=val_ibac, step=10000.0, key="iba_cert")
     with col_an2:
-        gastos_brutos_anual = st.number_input("Gastos Brutos anuales (¢):", value=float(suma_gastos_cert), step=10000.0, key="gba_cert")
+        val_gbac = float(edit_data_c['gastos_brutos_anual']) if 'gastos_brutos_anual' in edit_data_c and edit_id_c else float(suma_gastos_cert)
+        gastos_brutos_anual = st.number_input("Gastos Brutos anuales (¢):", value=val_gbac, step=10000.0, key="gba_cert")
     with col_an3:
         ingreso_neto_anual = ingreso_bruto_anual - gastos_brutos_anual
         st.metric("Ingresos Netos anuales (Diferencia)", f"¢{ingreso_neto_anual:,.2f}")
@@ -1194,21 +1316,21 @@ elif opcion == "2. Certificación de Ingresos":
 
     col_a, col_b = st.columns(2)
     with col_a:
-        ingreso_bruto_letras = st.text_input("Ingreso Bruto Promedio Mensual en Letras:", "Ciento Noventa y nueve mil novecientos ochenta y cinco con 20/100")
+        ingreso_bruto_letras = st.text_input("Ingreso Bruto Promedio Mensual en Letras:", edit_data_c.get('ingreso_bruto_letras', "Ciento Noventa y nueve mil novecientos ochenta y cinco con 20/100"))
     with col_b:
-        ingreso_neto_letras = st.text_input("Ingreso Neto Promedio Mensual en Letras:", "Ciento cuarenta y un mil seiscientos trece con 20/100")
+        ingreso_neto_letras = st.text_input("Ingreso Neto Promedio Mensual en Letras:", edit_data_c.get('ingreso_neto_letras', "Ciento cuarenta y un mil seiscientos trece con 20/100"))
 
     st.markdown("---")
     st.subheader("D. Lugar y Fecha de Emisión")
     col_c, col_d, col_e, col_f = st.columns(4)
     with col_c:
-        ciudad_emision = st.text_input("Ciudad de Emisión:", "San Pedro de Poás")
+        ciudad_emision = st.text_input("Ciudad de Emisión:", edit_data_c.get('ciudad_emision', "San Pedro de Poás"))
     with col_d:
-        dia_emision = st.text_input("Día:", "06")
+        dia_emision = st.text_input("Día:", edit_data_c.get('dia_emision', "06"))
     with col_e:
-        mes_emision = st.text_input("Mes:", "Setiembre")
+        mes_emision = st.text_input("Mes:", edit_data_c.get('mes_emision', "Setiembre"))
     with col_f:
-        anio_emision = st.text_input("Año:", "2026")
+        anio_emision = st.text_input("Año:", edit_data_c.get('anio_emision', "2026"))
 
     datos = {
         'destinatario': destinatario, 'nombre_empresa': nombre_empresa, 'cedula_juridica': cedula_juridica,
@@ -1227,23 +1349,58 @@ elif opcion == "2. Certificación de Ingresos":
         'correo_bufete': correo_bufete, 'nota_gastos': nota_gastos
     }
 
-    if st.button("💾 Procesar, Guardar en Histórico y Habilitar Descargas", type="primary"):
-        buf_word = generar_docx_certificacion(datos)
-        buf_pdf = generar_pdf_certificacion(datos)
-        buf_excel = generar_hoja_trabajo_excel(datos, meses_custom_cert)
+    if edit_id_c:
+        col_svc1, col_svc2 = st.columns(2)
+        with col_svc1:
+            if st.button(f"💾 Sobrescribir y Actualizar Registro #{edit_id_c}", type="primary"):
+                buf_word = generar_docx_certificacion(datos)
+                buf_pdf = generar_pdf_certificacion(datos)
+                buf_excel = generar_hoja_trabajo_excel(datos, meses_custom_cert)
+                actualizar_en_historial(
+                    edit_id_c, "Certificación de Ingresos", nombre_empresa, cedula_juridica, destinatario,
+                    ingreso_bruto_mensual, gastos_mensuales, ingreso_neto_mensual, datos, meses_custom_cert,
+                    buf_word.getvalue(), buf_pdf.getvalue(), buf_excel.getvalue()
+                )
+                st.session_state['certificacion_lista'] = {
+                    'docx': buf_word.getvalue(), 'pdf': buf_pdf.getvalue(), 'xlsx': buf_excel.getvalue(),
+                    'nombre': nombre_empresa.replace(' ', '_')
+                }
+                st.session_state['editando_registro'] = None
+                st.success(f"✅ ¡Registro #{edit_id_c} actualizado correctamente!")
+        with col_svc2:
+            if st.button("➕ Guardar como un Nuevo Registro"):
+                buf_word = generar_docx_certificacion(datos)
+                buf_pdf = generar_pdf_certificacion(datos)
+                buf_excel = generar_hoja_trabajo_excel(datos, meses_custom_cert)
+                guardar_en_historial(
+                    "Certificación de Ingresos", nombre_empresa, cedula_juridica, destinatario,
+                    ingreso_bruto_mensual, gastos_mensuales, ingreso_neto_mensual, datos, meses_custom_cert,
+                    buf_word.getvalue(), buf_pdf.getvalue(), buf_excel.getvalue()
+                )
+                st.session_state['certificacion_lista'] = {
+                    'docx': buf_word.getvalue(), 'pdf': buf_pdf.getvalue(), 'xlsx': buf_excel.getvalue(),
+                    'nombre': nombre_empresa.replace(' ', '_')
+                }
+                st.session_state['editando_registro'] = None
+                st.success("✅ ¡Guardado como nuevo registro en el Histórico!")
+    else:
+        if st.button("💾 Procesar, Guardar en Histórico y Habilitar Descargas", type="primary"):
+            buf_word = generar_docx_certificacion(datos)
+            buf_pdf = generar_pdf_certificacion(datos)
+            buf_excel = generar_hoja_trabajo_excel(datos, meses_custom_cert)
 
-        guardar_en_historial(
-            "Certificación de Ingresos", nombre_empresa, cedula_juridica, destinatario,
-            ingreso_bruto_mensual, gastos_mensuales, ingreso_neto_mensual, datos, meses_custom_cert,
-            buf_word.getvalue(), buf_pdf.getvalue(), buf_excel.getvalue()
-        )
-        st.session_state['certificacion_lista'] = {
-            'docx': buf_word.getvalue(),
-            'pdf': buf_pdf.getvalue(),
-            'xlsx': buf_excel.getvalue(),
-            'nombre': nombre_empresa.replace(' ', '_')
-        }
-        st.success("✅ ¡Certificación y Hoja de Trabajo respaldadas en el Histórico con éxito!")
+            guardar_en_historial(
+                "Certificación de Ingresos", nombre_empresa, cedula_juridica, destinatario,
+                ingreso_bruto_mensual, gastos_mensuales, ingreso_neto_mensual, datos, meses_custom_cert,
+                buf_word.getvalue(), buf_pdf.getvalue(), buf_excel.getvalue()
+            )
+            st.session_state['certificacion_lista'] = {
+                'docx': buf_word.getvalue(),
+                'pdf': buf_pdf.getvalue(),
+                'xlsx': buf_excel.getvalue(),
+                'nombre': nombre_empresa.replace(' ', '_')
+            }
+            st.success("✅ ¡Certificación y Hoja de Trabajo respaldadas en el Histórico con éxito!")
 
     if 'certificacion_lista' in st.session_state:
         arch = st.session_state['certificacion_lista']
@@ -1273,12 +1430,12 @@ elif opcion == "2. Certificación de Ingresos":
 # --- MÓDULO 3: HISTÓRICO Y BACKUP ---
 else:
     st.title("3. Histórico de Documentos y Respaldo (Backup)")
-    st.info("Consulte todos los documentos generados, vuelva a descargarlos en Word, PDF o Excel, o exporte un respaldo completo del sistema.")
+    st.info("Consulte todos los documentos generados, edítelos para corregir cualquier dato, descárguelos en Word/PDF/Excel o exporte un respaldo completo.")
 
     col_bkp1, col_bkp2 = st.columns([2, 1])
     with col_bkp1:
         st.subheader("📦 Exportar Respaldo Completo (Backup)")
-        st.write("Descargue una carpeta comprimida (.ZIP) que contiene la base de datos, el logo y todos los archivos históricos en Word, PDF y Excel.")
+        st.write("Descargue una carpeta comprimida (.ZIP) con la base de datos, el logo y todos los archivos en Word, PDF y Excel.")
         zip_data = generar_backup_zip()
         fecha_bkp = datetime.now().strftime("%Y%m%d_%H%M")
         st.download_button(
@@ -1310,7 +1467,7 @@ else:
             reg_id, fecha, tipo, cliente, cedula, dest, bruto, gastos, neto = reg
             if busqueda.lower() in cliente.lower() or busqueda.lower() in cedula.lower() or busqueda.lower() in tipo.lower():
                 with st.container():
-                    c1, c2, c3, c4 = st.columns([3, 2, 2, 3])
+                    c1, c2, c3, c4 = st.columns([2.8, 1.8, 1.8, 3.6])
                     with c1:
                         st.markdown(f"**#{reg_id} | {cliente}**")
                         st.caption(f"Cédula: {cedula} • Destino: {dest}")
@@ -1326,11 +1483,17 @@ else:
                             _, _, b_docx, b_pdf, b_xlsx = archivos
                             safe_n = cliente.replace(' ', '_')
                             pref = "Constancia" if "Constancia" in tipo else "Certificacion"
-                            b1, b2, b3 = st.columns(3)
+                            b1, b2, b3, b4 = st.columns(4)
                             with b1:
                                 st.download_button("📄 Word", b_docx, f"{pref}_{safe_n}.docx", key=f"h_w_{reg_id}")
                             with b2:
                                 st.download_button("📕 PDF", b_pdf, f"{pref}_{safe_n}.pdf", key=f"h_p_{reg_id}")
                             with b3:
                                 st.download_button("📊 Excel", b_xlsx, f"Hoja_Trabajo_{safe_n}.xlsx", key=f"h_x_{reg_id}")
+                            with b4:
+                                if st.button("✏️ Editar", key=f"h_ed_{reg_id}"):
+                                    datos_reg = obtener_datos_completos_registro(reg_id)
+                                    if datos_reg:
+                                        st.session_state['editando_registro'] = datos_reg
+                                        st.rerun()
                     st.divider()
