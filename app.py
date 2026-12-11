@@ -5,19 +5,25 @@ import json
 import zipfile
 import sqlite3
 from datetime import datetime
+from PIL import Image
 import openpyxl
 from openpyxl.styles import Font, Alignment, Border, Side
 from docx import Document
-from docx.shared import Pt, Inches
+from docx.shared import Pt, Inches, RGBColor
 from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.enum.table import WD_TABLE_ALIGNMENT
+from docx.oxml import OxmlElement, parse_xml
+from docx.oxml.ns import nsdecls, qn
 from reportlab.lib.pagesizes import letter
-from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
+from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, Image as RLImage
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
-from reportlab.lib.enums import TA_CENTER
+from reportlab.lib.enums import TA_CENTER, TA_JUSTIFY, TA_LEFT, TA_RIGHT
+from reportlab.lib import colors
 
 st.set_page_config(page_title="Bufete Contable", page_icon="⚖️", layout="wide")
 
 DB_PATH = "historial_bufete.db"
+LOGO_PATH = "logo_bufete.png"
 
 # ==========================================
 # 1. BASE DE DATOS SQLITE (HISTÓRICO Y BACKUP)
@@ -101,6 +107,8 @@ def generar_backup_zip():
     with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zf:
         if os.path.exists(DB_PATH):
             zf.write(DB_PATH, arcname="historial_bufete.db")
+        if os.path.exists(LOGO_PATH):
+            zf.write(LOGO_PATH, arcname="logo_bufete.png")
         
         for r in registros:
             reg_id, fecha, tipo, nombre, cedula, b_docx, b_pdf, b_xlsx = r
@@ -316,7 +324,7 @@ def generar_hoja_trabajo_excel(datos, meses_data):
 
 
 # ==========================================
-# 3. AUXILIARES DE REDACCIÓN SEGÚN GÉNERO Y TRIBUTACIÓN
+# 3. AUXILIARES DE DISEÑO Y REDACCIÓN
 # ==========================================
 def obtener_tratamiento_textos(tratamiento):
     if tratamiento == "Señora":
@@ -326,37 +334,197 @@ def obtener_tratamiento_textos(tratamiento):
     else:
         return "el señor", "El señor", "vecino", "inscrito"
 
+def configurar_estilo_profesional_docx(doc):
+    """Aplica tipografía profesional Georgia y colores ejecutivos a todo el documento Word."""
+    style_normal = doc.styles['Normal']
+    style_normal.font.name = 'Georgia'
+    style_normal.font.size = Pt(11)
+    style_normal.font.color.rgb = RGBColor(30, 30, 30)
+
+    for section in doc.sections:
+        section.top_margin = Inches(1.1)
+        section.bottom_margin = Inches(0.9)
+        section.left_margin = Inches(0.95)
+        section.right_margin = Inches(0.95)
+        section.header_distance = Inches(0.45)
+
+def agregar_borde_inferior_celda_docx(cell, color_hex="1B365D", sz="12"):
+    tcPr = cell._tc.get_or_add_tcPr()
+    tcBorders = parse_xml(
+        f'<w:tcBorders {nsdecls("w")}>'
+        f'<w:bottom w:val="single" w:sz="{sz}" w:space="0" w:color="{color_hex}"/>'
+        f'</w:tcBorders>'
+    )
+    tcPr.append(tcBorders)
+
+def estilizar_tabla_financiera_docx(table):
+    """Da formato ejecutivo limpio con bordes horizontales sutiles y sombreado en la fila final."""
+    table.alignment = WD_TABLE_ALIGNMENT.CENTER
+    for idx, row in enumerate(table.rows):
+        is_last = (idx == len(table.rows) - 1)
+        for c_idx, cell in enumerate(row.cells):
+            cell.width = Inches(4.3) if c_idx == 0 else Inches(2.2)
+            tcPr = cell._tc.get_or_add_tcPr()
+            if is_last:
+                shd = parse_xml(f'<w:shd {nsdecls("w")} w:fill="EEF2F6"/>')
+                tcPr.append(shd)
+                borders = parse_xml(
+                    f'<w:tcBorders {nsdecls("w")}>'
+                    f'<w:top w:val="single" w:sz="6" w:space="0" w:color="1B365D"/>'
+                    f'<w:bottom w:val="double" w:sz="8" w:space="0" w:color="1B365D"/>'
+                    f'</w:tcBorders>'
+                )
+            else:
+                borders = parse_xml(
+                    f'<w:tcBorders {nsdecls("w")}>'
+                    f'<w:bottom w:val="single" w:sz="4" w:space="0" w:color="D1D5DB"/>'
+                    f'</w:tcBorders>'
+                )
+            tcPr.append(borders)
+            for p in cell.paragraphs:
+                p.paragraph_format.space_before = Pt(3)
+                p.paragraph_format.space_after = Pt(3)
+                for r in p.runs:
+                    r.font.name = 'Georgia'
+                    r.font.size = Pt(10.5)
+                    if is_last:
+                        r.font.color.rgb = RGBColor(27, 54, 93)
+
+def agregar_encabezado_corporativo_docx(doc, datos):
+    """Inserta leyenda profesional a la izquierda y logo del bufete al lado derecho."""
+    section = doc.sections[0]
+    header = section.header
+    p_init = header.paragraphs[0]
+    p_init.paragraph_format.space_after = Pt(0)
+
+    htable = header.add_table(rows=1, cols=2, width=Inches(6.6))
+    htable.alignment = WD_TABLE_ALIGNMENT.CENTER
+
+    cell_left = htable.cell(0, 0)
+    cell_right = htable.cell(0, 1)
+    cell_left.width = Inches(4.7)
+    cell_right.width = Inches(1.9)
+
+    agregar_borde_inferior_celda_docx(cell_left, color_hex="1B365D", sz="12")
+    agregar_borde_inferior_celda_docx(cell_right, color_hex="1B365D", sz="12")
+
+    p_left = cell_left.paragraphs[0]
+    p_left.alignment = WD_ALIGN_PARAGRAPH.LEFT
+    p_left.paragraph_format.space_after = Pt(4)
+    p_left.paragraph_format.line_spacing = 1.1
+
+    r_nombre = p_left.add_run(f"Lic {datos['nombre_contador']}\n")
+    r_nombre.bold = True
+    r_nombre.font.name = 'Georgia'
+    r_nombre.font.size = Pt(11.5)
+    r_nombre.font.color.rgb = RGBColor(27, 54, 93)
+
+    r_sub = p_left.add_run(
+        f"Contador Privado Carne {datos['carne_contador']}\n"
+        f"{datos['telefono_bufete']} {datos['ubicacion_bufete']}, {datos['correo_bufete']}"
+    )
+    r_sub.font.name = 'Georgia'
+    r_sub.font.size = Pt(9.5)
+    r_sub.font.color.rgb = RGBColor(75, 85, 99)
+
+    p_right = cell_right.paragraphs[0]
+    p_right.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+    p_right.paragraph_format.space_after = Pt(4)
+
+    if os.path.exists(LOGO_PATH):
+        try:
+            run_img = p_right.add_run()
+            run_img.add_picture(LOGO_PATH, width=Inches(1.35))
+        except Exception:
+            pass
+
+def construir_tabla_encabezado_pdf(datos, styles):
+    """Construye el bloque superior del PDF con leyenda a la izquierda y logo a la derecha."""
+    style_hdr_name = ParagraphStyle(
+        'HdrName', parent=styles['Normal'], fontName='Times-Bold', fontSize=11.5,
+        leading=14, textColor=colors.HexColor("#1B365D")
+    )
+    style_hdr_info = ParagraphStyle(
+        'HdrInfo', parent=styles['Normal'], fontName='Times-Roman', fontSize=9.5,
+        leading=12.5, textColor=colors.HexColor("#4B5563")
+    )
+
+    left_content = [
+        Paragraph(f"Lic {datos['nombre_contador']}", style_hdr_name),
+        Paragraph(
+            f"Contador Privado Carne {datos['carne_contador']}<br/>"
+            f"{datos['telefono_bufete']} {datos['ubicacion_bufete']}, {datos['correo_bufete']}",
+            style_hdr_info
+        )
+    ]
+
+    right_content = ""
+    if os.path.exists(LOGO_PATH):
+        try:
+            with Image.open(LOGO_PATH) as im:
+                w_orig, h_orig = im.size
+                aspect = h_orig / float(w_orig)
+                target_w = 95
+                target_h = min(55, target_w * aspect)
+            right_content = RLImage(LOGO_PATH, width=target_w, height=target_h)
+        except Exception:
+            right_content = ""
+
+    hdr_table = Table([[left_content, right_content]], colWidths=[345, 135])
+    hdr_table.setStyle(TableStyle([
+        ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+        ('ALIGN', (0, 0), (0, 0), 'LEFT'),
+        ('ALIGN', (1, 0), (1, 0), 'RIGHT'),
+        ('LINEBELOW', (0, 0), (-1, -1), 1.5, colors.HexColor("#1B365D")),
+        ('BOTTOMPADDING', (0, 0), (-1, -1), 8),
+        ('LEFTPADDING', (0, 0), (-1, -1), 0),
+        ('RIGHTPADDING', (0, 0), (-1, -1), 0),
+    ]))
+    return hdr_table
+
 
 # ==========================================
 # 4. GENERADORES WORD (.DOCX) Y PDF (.PDF)
 # ==========================================
 def generar_docx_constancia(datos):
     doc = Document()
-    for section in doc.sections:
-        section.top_margin = Inches(1)
-        section.bottom_margin = Inches(1)
-        section.left_margin = Inches(1)
-        section.right_margin = Inches(1)
+    configurar_estilo_profesional_docx(doc)
+    agregar_encabezado_corporativo_docx(doc, datos)
 
     art_min, art_may, vecino_txt, inscrito_txt = obtener_tratamiento_textos(datos['tratamiento'])
 
     if datos['inscrito_tributacion'] == "Sí, inscrito(a) ante Tributación Directa":
-        texto_tributacion = f"{art_may} {datos['apellidos_persona']} se dedica a la actividad de {datos['detalles_actividad']}, debidamente {inscrito_txt} ante Tributación Directa bajo el régimen {datos['regimen_tributario']}, desde hace {datos['tiempo_actividad']}."
+        texto_tributacion = (
+            f"{art_may} {datos['apellidos_persona']} se dedica a la actividad de {datos['detalles_actividad']}, "
+            f"debidamente {inscrito_txt} ante Tributación Directa bajo el régimen {datos['regimen_tributario']}, "
+            f"desde hace {datos['tiempo_actividad']}."
+        )
     else:
-        texto_tributacion = f"{art_may} {datos['apellidos_persona']} se dedica a la actividad informal sin registros en Tributación Directa de {datos['detalles_actividad']} desde hace {datos['tiempo_actividad']}."
+        texto_tributacion = (
+            f"{art_may} {datos['apellidos_persona']} se dedica a la actividad informal sin registros en Tributación Directa "
+            f"de {datos['detalles_actividad']} desde hace {datos['tiempo_actividad']}."
+        )
 
     p_titulo = doc.add_paragraph()
+    p_titulo.paragraph_format.space_before = Pt(6)
+    p_titulo.paragraph_format.space_after = Pt(12)
     run_titulo = p_titulo.add_run("CONSTANCIA DE INGRESOS")
     run_titulo.bold = True
-    run_titulo.font.size = Pt(12)
+    run_titulo.font.name = 'Georgia'
+    run_titulo.font.size = Pt(13)
+    run_titulo.font.color.rgb = RGBColor(27, 54, 93)
     p_titulo.alignment = WD_ALIGN_PARAGRAPH.CENTER
 
     p_dest = doc.add_paragraph()
-    p_dest.add_run("Señores\n").bold = True
+    p_dest.paragraph_format.space_after = Pt(10)
+    r_sen = p_dest.add_run("Señores\n")
+    r_sen.bold = True
     p_dest.add_run(f"{datos['destinatario']}")
 
     p_cuerpo1 = doc.add_paragraph()
+    p_cuerpo1.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
     p_cuerpo1.paragraph_format.line_spacing = 1.15
+    p_cuerpo1.paragraph_format.space_after = Pt(8)
     p_cuerpo1.add_run(
         f"El suscrito Contador Privado Incorporado hace constar que {art_min} {datos['nombre_persona']}, "
         f"cédula {datos['cedula']}, {datos['estado_civil']}, quien labora en su actividad como "
@@ -365,7 +533,9 @@ def generar_docx_constancia(datos):
     )
 
     p_cuerpo2 = doc.add_paragraph()
+    p_cuerpo2.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
     p_cuerpo2.paragraph_format.line_spacing = 1.15
+    p_cuerpo2.paragraph_format.space_after = Pt(8)
     p_cuerpo2.add_run(
         f"Con base en la documentación revisada, entre ellas: {datos['documentos_revisados']}.\n"
         f"Producto del análisis de la documentación revisada y de acuerdo con el comportamiento de este tipo "
@@ -373,9 +543,8 @@ def generar_docx_constancia(datos):
         f"({datos['cantidad_meses']} meses), obteniendo los siguientes resultados anuales:"
     )
 
-    # Tabla 1: Montos Anuales / del Estudio
+    # Tabla 1: Montos Anuales
     table_anual = doc.add_table(rows=3, cols=2)
-    table_anual.alignment = WD_ALIGN_PARAGRAPH.CENTER
     filas_anuales = [
         ("Ingresos Brutos anuales", f"¢ {datos['ingreso_bruto_anual']:,.2f}"),
         ("Gastos Brutos anuales", f"¢ {datos['gastos_brutos_anual']:,.2f}"),
@@ -387,10 +556,13 @@ def generar_docx_constancia(datos):
         p2 = row.cells[1].paragraphs[0]
         p2.add_run(monto).bold = True
         p2.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+    estilizar_tabla_financiera_docx(table_anual)
 
     p_intermedio = doc.add_paragraph()
-    p_intermedio.paragraph_format.space_before = Pt(8)
-    p_intermedio.paragraph_format.space_after = Pt(4)
+    p_intermedio.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
+    p_intermedio.paragraph_format.space_before = Pt(10)
+    p_intermedio.paragraph_format.space_after = Pt(6)
+    p_intermedio.paragraph_format.line_spacing = 1.15
     p_intermedio.add_run(
         f"Asimismo, se detallan los montos promedios mensuales correspondientes al período analizado "
         f"(ingreso neto promedio mensual de ¢{datos['ingreso_neto_mensual']:,.2f}, {datos['ingreso_neto_letras']}):"
@@ -398,7 +570,6 @@ def generar_docx_constancia(datos):
 
     # Tabla 2: Promedios Mensuales
     table_mensual = doc.add_table(rows=3, cols=2)
-    table_mensual.alignment = WD_ALIGN_PARAGRAPH.CENTER
     filas_mensuales = [
         ("Ingresos Brutos promedios mensuales", f"¢ {datos['ingreso_bruto_mensual']:,.2f}"),
         ("Gastos promedios mensuales", f"¢ {datos['gastos_mensuales']:,.2f}"),
@@ -410,10 +581,11 @@ def generar_docx_constancia(datos):
         p2 = row.cells[1].paragraphs[0]
         p2.add_run(monto).bold = True
         p2.alignment = WD_ALIGN_PARAGRAPH.RIGHT
-
-    doc.add_paragraph()
+    estilizar_tabla_financiera_docx(table_mensual)
 
     p_final = doc.add_paragraph()
+    p_final.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
+    p_final.paragraph_format.space_before = Pt(10)
     p_final.paragraph_format.line_spacing = 1.15
     p_final.add_run(
         f"De la verificación efectuada, el suscrito Contador Privado Incorporado, HACE CONSTAR que los ingresos "
@@ -423,11 +595,14 @@ def generar_docx_constancia(datos):
         f"{datos['dia_emision']} días del mes de {datos['mes_emision']} del {datos['anio_emision']}."
     )
 
-    doc.add_paragraph()
-
     p_firma = doc.add_paragraph()
+    p_firma.paragraph_format.space_before = Pt(22)
+    p_firma.paragraph_format.line_spacing = 1.15
+    r_f1 = p_firma.add_run(f"Lic {datos['nombre_contador']}\n")
+    r_f1.bold = True
+    r_f1.font.color.rgb = RGBColor(27, 54, 93)
     p_firma.add_run(
-        f"Lic {datos['nombre_contador']}\nContador Privado Incorporado\nNúmero de carné {datos['carne_contador']}\n"
+        f"Contador Privado Incorporado\nNúmero de carné {datos['carne_contador']}\n"
         f"Se adhiere timbre según Ley Nº 6614 al original"
     )
 
@@ -438,11 +613,12 @@ def generar_docx_constancia(datos):
 
 def generar_pdf_constancia(datos):
     buffer = io.BytesIO()
-    doc = SimpleDocTemplate(buffer, pagesize=letter, rightMargin=72, leftMargin=72, topMargin=60, bottomMargin=60)
+    doc = SimpleDocTemplate(buffer, pagesize=letter, rightMargin=65, leftMargin=65, topMargin=45, bottomMargin=50)
     styles = getSampleStyleSheet()
-    style_title = ParagraphStyle('TitleStyle', parent=styles['Normal'], fontName='Helvetica-Bold', fontSize=12, alignment=TA_CENTER, spaceAfter=12)
-    style_bold = ParagraphStyle('BoldStyle', parent=styles['Normal'], fontName='Helvetica-Bold', fontSize=10, leading=13)
-    style_normal = ParagraphStyle('NormalStyle', parent=styles['Normal'], fontName='Helvetica', fontSize=10, leading=13, spaceAfter=8)
+    style_title = ParagraphStyle('TitleStyle', parent=styles['Normal'], fontName='Times-Bold', fontSize=13, alignment=TA_CENTER, textColor=colors.HexColor("#1B365D"), spaceBefore=8, spaceAfter=12)
+    style_bold = ParagraphStyle('BoldStyle', parent=styles['Normal'], fontName='Times-Bold', fontSize=10.5, leading=14)
+    style_normal = ParagraphStyle('NormalStyle', parent=styles['Normal'], fontName='Times-Roman', fontSize=10.5, leading=14, alignment=TA_JUSTIFY, spaceAfter=8)
+    style_left = ParagraphStyle('LeftStyle', parent=styles['Normal'], fontName='Times-Roman', fontSize=10.5, leading=14, alignment=TA_LEFT, spaceAfter=6)
 
     art_min, art_may, vecino_txt, inscrito_txt = obtener_tratamiento_textos(datos['tratamiento'])
 
@@ -451,10 +627,25 @@ def generar_pdf_constancia(datos):
     else:
         texto_tributacion = f"{art_may} {datos['apellidos_persona']} se dedica a la actividad informal sin registros en Tributación Directa de {datos['detalles_actividad']} desde hace {datos['tiempo_actividad']}."
 
+    estilo_tabla_pdf = TableStyle([
+        ('FONTNAME', (0, 0), (-1, -1), 'Times-Bold'),
+        ('FONTSIZE', (0, 0), (-1, -1), 10),
+        ('ALIGN', (0, 0), (0, -1), 'LEFT'),
+        ('ALIGN', (1, 0), (1, -1), 'RIGHT'),
+        ('LINEBELOW', (0, 0), (-1, 1), 0.5, colors.HexColor("#D1D5DB")),
+        ('LINEABOVE', (0, 2), (-1, 2), 0.8, colors.HexColor("#1B365D")),
+        ('LINEBELOW', (0, 2), (-1, 2), 1.2, colors.HexColor("#1B365D")),
+        ('BACKGROUND', (0, 2), (-1, 2), colors.HexColor("#EEF2F6")),
+        ('TEXTCOLOR', (0, 2), (-1, 2), colors.HexColor("#1B365D")),
+        ('TOPPADDING', (0, 0), (-1, -1), 4),
+        ('BOTTOMPADDING', (0, 0), (-1, -1), 4),
+    ])
+
     story = [
+        construir_tabla_encabezado_pdf(datos, styles),
         Paragraph("CONSTANCIA DE INGRESOS", style_title),
         Paragraph("Señores", style_bold),
-        Paragraph(f"{datos['destinatario']}", style_normal),
+        Paragraph(f"{datos['destinatario']}", style_left),
         Paragraph(
             f"El suscrito Contador Privado Incorporado hace constar que {art_min} {datos['nombre_persona']}, "
             f"cédula {datos['cedula']}, {datos['estado_civil']}, quien labora en su actividad como "
@@ -476,14 +667,8 @@ def generar_pdf_constancia(datos):
         ["Ingresos Brutos anuales", f"¢ {datos['ingreso_bruto_anual']:,.2f}"],
         ["Gastos Brutos anuales", f"¢ {datos['gastos_brutos_anual']:,.2f}"],
         ["Ingresos Netos anuales", f"¢ {datos['ingreso_neto_anual']:,.2f}"]
-    ], colWidths=[280, 140])
-    t1.setStyle(TableStyle([
-        ('FONTNAME', (0, 0), (-1, -1), 'Helvetica-Bold'),
-        ('FONTSIZE', (0, 0), (-1, -1), 10),
-        ('ALIGN', (0, 0), (0, -1), 'LEFT'),
-        ('ALIGN', (1, 0), (1, -1), 'RIGHT'),
-        ('BOTTOMPADDING', (0, 0), (-1, -1), 3),
-    ]))
+    ], colWidths=[310, 150])
+    t1.setStyle(estilo_tabla_pdf)
     story.append(t1)
     story.append(Spacer(1, 8))
 
@@ -497,14 +682,8 @@ def generar_pdf_constancia(datos):
         ["Ingresos Brutos promedios mensuales", f"¢ {datos['ingreso_bruto_mensual']:,.2f}"],
         ["Gastos promedios mensuales", f"¢ {datos['gastos_mensuales']:,.2f}"],
         ["Ingresos Netos promedios mensuales", f"¢ {datos['ingreso_neto_mensual']:,.2f}"]
-    ], colWidths=[280, 140])
-    t2.setStyle(TableStyle([
-        ('FONTNAME', (0, 0), (-1, -1), 'Helvetica-Bold'),
-        ('FONTSIZE', (0, 0), (-1, -1), 10),
-        ('ALIGN', (0, 0), (0, -1), 'LEFT'),
-        ('ALIGN', (1, 0), (1, -1), 'RIGHT'),
-        ('BOTTOMPADDING', (0, 0), (-1, -1), 3),
-    ]))
+    ], colWidths=[310, 150])
+    t2.setStyle(estilo_tabla_pdf)
     story.append(t2)
     story.append(Spacer(1, 10))
 
@@ -516,13 +695,13 @@ def generar_pdf_constancia(datos):
         f"{datos['dia_emision']} días del mes de {datos['mes_emision']} del {datos['anio_emision']}.",
         style_normal
     ))
-    story.append(Spacer(1, 18))
+    story.append(Spacer(1, 20))
     story.append(Paragraph(
-        f"Lic {datos['nombre_contador']}<br/>"
+        f"<b><font color='#1B365D'>Lic {datos['nombre_contador']}</font></b><br/>"
         f"Contador Privado Incorporado<br/>"
         f"Número de carné {datos['carne_contador']}<br/>"
         f"Se adhiere timbre según Ley Nº 6614 al original",
-        style_normal
+        style_left
     ))
 
     doc.build(story)
@@ -531,24 +710,29 @@ def generar_pdf_constancia(datos):
 
 def generar_docx_certificacion(datos):
     doc = Document()
-    for section in doc.sections:
-        section.top_margin = Inches(1)
-        section.bottom_margin = Inches(1)
-        section.left_margin = Inches(1)
-        section.right_margin = Inches(1)
+    configurar_estilo_profesional_docx(doc)
+    agregar_encabezado_corporativo_docx(doc, datos)
 
     p_titulo = doc.add_paragraph()
+    p_titulo.paragraph_format.space_before = Pt(6)
+    p_titulo.paragraph_format.space_after = Pt(12)
     run_titulo = p_titulo.add_run("CERTIFICACION DE INGRESOS")
     run_titulo.bold = True
-    run_titulo.font.size = Pt(12)
+    run_titulo.font.name = 'Georgia'
+    run_titulo.font.size = Pt(13)
+    run_titulo.font.color.rgb = RGBColor(27, 54, 93)
     p_titulo.alignment = WD_ALIGN_PARAGRAPH.CENTER
 
     p_dest = doc.add_paragraph()
-    p_dest.add_run("Señores\n").bold = True
+    p_dest.paragraph_format.space_after = Pt(10)
+    r_sen = p_dest.add_run("Señores\n")
+    r_sen.bold = True
     p_dest.add_run(f"{datos['destinatario']}")
 
     p_cuerpo1 = doc.add_paragraph()
+    p_cuerpo1.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
     p_cuerpo1.paragraph_format.line_spacing = 1.15
+    p_cuerpo1.paragraph_format.space_after = Pt(8)
     p_cuerpo1.add_run(
         f"El suscrito Contador Privado Incorporado hace constar que la empresa {datos['nombre_empresa']}, "
         f"cédula jurídica {datos['cedula_juridica']}, con actividad registrada en tributación No {datos['num_actividad']} "
@@ -557,7 +741,9 @@ def generar_docx_certificacion(datos):
     )
 
     p_cuerpo2 = doc.add_paragraph()
+    p_cuerpo2.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
     p_cuerpo2.paragraph_format.line_spacing = 1.15
+    p_cuerpo2.paragraph_format.space_after = Pt(8)
     p_cuerpo2.add_run(
         f"Con base en la documentación revisada de recibos de dinero, estados de cuenta y declaraciones "
         f"de Tributación Directa bajo el régimen {datos['regimen']}, HACE CONSTAR que el estudio se realizó del "
@@ -567,7 +753,6 @@ def generar_docx_certificacion(datos):
 
     # Tabla 1: Montos Anuales
     table_anual = doc.add_table(rows=3, cols=2)
-    table_anual.alignment = WD_ALIGN_PARAGRAPH.CENTER
     filas_anuales = [
         ("Ingresos Brutos anuales", f"¢ {datos['ingreso_bruto_anual']:,.2f}"),
         ("Gastos Brutos anuales", f"¢ {datos['gastos_brutos_anual']:,.2f}"),
@@ -579,10 +764,13 @@ def generar_docx_certificacion(datos):
         p2 = row.cells[1].paragraphs[0]
         p2.add_run(monto).bold = True
         p2.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+    estilizar_tabla_financiera_docx(table_anual)
 
     p_cuerpo3 = doc.add_paragraph()
-    p_cuerpo3.paragraph_format.space_before = Pt(8)
-    p_cuerpo3.paragraph_format.space_after = Pt(4)
+    p_cuerpo3.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
+    p_cuerpo3.paragraph_format.space_before = Pt(10)
+    p_cuerpo3.paragraph_format.space_after = Pt(6)
+    p_cuerpo3.paragraph_format.line_spacing = 1.15
     p_cuerpo3.add_run(
         f"Asimismo, de acuerdo con el anexo de la Hoja de Trabajo, se presentan los montos promedios mensuales "
         f"(ingreso bruto promedio mensual de ¢{datos['ingreso_bruto_mensual']:,.2f}, {datos['ingreso_bruto_letras']}; "
@@ -591,7 +779,6 @@ def generar_docx_certificacion(datos):
 
     # Tabla 2: Promedios Mensuales
     table_mensual = doc.add_table(rows=3, cols=2)
-    table_mensual.alignment = WD_ALIGN_PARAGRAPH.CENTER
     filas_mensuales = [
         ("Ingresos Brutos promedios mensuales", f"¢ {datos['ingreso_bruto_mensual']:,.2f}"),
         ("Gastos promedios mensuales", f"¢ {datos['gastos_mensuales']:,.2f}"),
@@ -603,10 +790,11 @@ def generar_docx_certificacion(datos):
         p2 = row.cells[1].paragraphs[0]
         p2.add_run(monto).bold = True
         p2.alignment = WD_ALIGN_PARAGRAPH.RIGHT
-
-    doc.add_paragraph()
+    estilizar_tabla_financiera_docx(table_mensual)
 
     p_final = doc.add_paragraph()
+    p_final.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
+    p_final.paragraph_format.space_before = Pt(10)
     p_final.paragraph_format.line_spacing = 1.15
     p_final.add_run(
         f"De la verificación efectuada, el suscrito Contador Privado Incorporado, HACE CONSTAR que los ingresos "
@@ -617,10 +805,13 @@ def generar_docx_certificacion(datos):
         f"de {datos['mes_emision']} del {datos['anio_emision']}."
     )
 
-    doc.add_paragraph()
-
     p_firma = doc.add_paragraph()
-    p_firma.add_run(f"Lic {datos['nombre_contador']}\nContador Privado Incorporado\nNúmero de carné {datos['carne_contador']}")
+    p_firma.paragraph_format.space_before = Pt(22)
+    p_firma.paragraph_format.line_spacing = 1.15
+    r_f1 = p_firma.add_run(f"Lic {datos['nombre_contador']}\n")
+    r_f1.bold = True
+    r_f1.font.color.rgb = RGBColor(27, 54, 93)
+    p_firma.add_run(f"Contador Privado Incorporado\nNúmero de carné {datos['carne_contador']}")
 
     buffer = io.BytesIO()
     doc.save(buffer)
@@ -629,16 +820,32 @@ def generar_docx_certificacion(datos):
 
 def generar_pdf_certificacion(datos):
     buffer = io.BytesIO()
-    doc = SimpleDocTemplate(buffer, pagesize=letter, rightMargin=72, leftMargin=72, topMargin=60, bottomMargin=60)
+    doc = SimpleDocTemplate(buffer, pagesize=letter, rightMargin=65, leftMargin=65, topMargin=45, bottomMargin=50)
     styles = getSampleStyleSheet()
-    style_title = ParagraphStyle('TitleStyle', parent=styles['Normal'], fontName='Helvetica-Bold', fontSize=12, alignment=TA_CENTER, spaceAfter=12)
-    style_bold = ParagraphStyle('BoldStyle', parent=styles['Normal'], fontName='Helvetica-Bold', fontSize=10, leading=13)
-    style_normal = ParagraphStyle('NormalStyle', parent=styles['Normal'], fontName='Helvetica', fontSize=10, leading=13, spaceAfter=8)
+    style_title = ParagraphStyle('TitleStyle', parent=styles['Normal'], fontName='Times-Bold', fontSize=13, alignment=TA_CENTER, textColor=colors.HexColor("#1B365D"), spaceBefore=8, spaceAfter=12)
+    style_bold = ParagraphStyle('BoldStyle', parent=styles['Normal'], fontName='Times-Bold', fontSize=10.5, leading=14)
+    style_normal = ParagraphStyle('NormalStyle', parent=styles['Normal'], fontName='Times-Roman', fontSize=10.5, leading=14, alignment=TA_JUSTIFY, spaceAfter=8)
+    style_left = ParagraphStyle('LeftStyle', parent=styles['Normal'], fontName='Times-Roman', fontSize=10.5, leading=14, alignment=TA_LEFT, spaceAfter=6)
+
+    estilo_tabla_pdf = TableStyle([
+        ('FONTNAME', (0, 0), (-1, -1), 'Times-Bold'),
+        ('FONTSIZE', (0, 0), (-1, -1), 10),
+        ('ALIGN', (0, 0), (0, -1), 'LEFT'),
+        ('ALIGN', (1, 0), (1, -1), 'RIGHT'),
+        ('LINEBELOW', (0, 0), (-1, 1), 0.5, colors.HexColor("#D1D5DB")),
+        ('LINEABOVE', (0, 2), (-1, 2), 0.8, colors.HexColor("#1B365D")),
+        ('LINEBELOW', (0, 2), (-1, 2), 1.2, colors.HexColor("#1B365D")),
+        ('BACKGROUND', (0, 2), (-1, 2), colors.HexColor("#EEF2F6")),
+        ('TEXTCOLOR', (0, 2), (-1, 2), colors.HexColor("#1B365D")),
+        ('TOPPADDING', (0, 0), (-1, -1), 4),
+        ('BOTTOMPADDING', (0, 0), (-1, -1), 4),
+    ])
 
     story = [
+        construir_tabla_encabezado_pdf(datos, styles),
         Paragraph("CERTIFICACION DE INGRESOS", style_title),
         Paragraph("Señores", style_bold),
-        Paragraph(f"{datos['destinatario']}", style_normal),
+        Paragraph(f"{datos['destinatario']}", style_left),
         Paragraph(
             f"El suscrito Contador Privado Incorporado hace constar que la empresa {datos['nombre_empresa']}, "
             f"cédula jurídica {datos['cedula_juridica']}, con actividad registrada en tributación No {datos['num_actividad']} "
@@ -660,14 +867,8 @@ def generar_pdf_certificacion(datos):
         ["Ingresos Brutos anuales", f"¢ {datos['ingreso_bruto_anual']:,.2f}"],
         ["Gastos Brutos anuales", f"¢ {datos['gastos_brutos_anual']:,.2f}"],
         ["Ingresos Netos anuales", f"¢ {datos['ingreso_neto_anual']:,.2f}"]
-    ], colWidths=[280, 140])
-    t1.setStyle(TableStyle([
-        ('FONTNAME', (0, 0), (-1, -1), 'Helvetica-Bold'),
-        ('FONTSIZE', (0, 0), (-1, -1), 10),
-        ('ALIGN', (0, 0), (0, -1), 'LEFT'),
-        ('ALIGN', (1, 0), (1, -1), 'RIGHT'),
-        ('BOTTOMPADDING', (0, 0), (-1, -1), 3),
-    ]))
+    ], colWidths=[310, 150])
+    t1.setStyle(estilo_tabla_pdf)
     story.append(t1)
     story.append(Spacer(1, 8))
 
@@ -682,14 +883,8 @@ def generar_pdf_certificacion(datos):
         ["Ingresos Brutos promedios mensuales", f"¢ {datos['ingreso_bruto_mensual']:,.2f}"],
         ["Gastos promedios mensuales", f"¢ {datos['gastos_mensuales']:,.2f}"],
         ["Ingresos Netos promedios mensuales", f"¢ {datos['ingreso_neto_mensual']:,.2f}"]
-    ], colWidths=[280, 140])
-    t2.setStyle(TableStyle([
-        ('FONTNAME', (0, 0), (-1, -1), 'Helvetica-Bold'),
-        ('FONTSIZE', (0, 0), (-1, -1), 10),
-        ('ALIGN', (0, 0), (0, -1), 'LEFT'),
-        ('ALIGN', (1, 0), (1, -1), 'RIGHT'),
-        ('BOTTOMPADDING', (0, 0), (-1, -1), 3),
-    ]))
+    ], colWidths=[310, 150])
+    t2.setStyle(estilo_tabla_pdf)
     story.append(t2)
     story.append(Spacer(1, 10))
 
@@ -702,12 +897,12 @@ def generar_pdf_certificacion(datos):
         f"de {datos['mes_emision']} del {datos['anio_emision']}.",
         style_normal
     ))
-    story.append(Spacer(1, 18))
+    story.append(Spacer(1, 20))
     story.append(Paragraph(
-        f"Lic {datos['nombre_contador']}<br/>"
+        f"<b><font color='#1B365D'>Lic {datos['nombre_contador']}</font></b><br/>"
         f"Contador Privado Incorporado<br/>"
         f"Número de carné {datos['carne_contador']}",
-        style_normal
+        style_left
     ))
 
     doc.build(story)
@@ -729,8 +924,23 @@ opcion = st.sidebar.radio(
 )
 
 st.sidebar.markdown("---")
+st.sidebar.subheader("Datos del Encabezado y Firma")
 nombre_contador = st.sidebar.text_input("Nombre del Contador:", "Roy Franklin Esquivel Gonzalez")
 carne_contador = st.sidebar.text_input("Número de Carné:", "8788")
+telefono_bufete = st.sidebar.text_input("Teléfono:", "6245-4982")
+ubicacion_bufete = st.sidebar.text_input("Ubicación:", "San Pedro de Poás, Alajuela")
+correo_bufete = st.sidebar.text_input("Correo Electrónico:", "servicioscontables.reg@gmail.com")
+
+st.sidebar.markdown("---")
+st.sidebar.subheader("🖼️ Logo del Bufete")
+logo_subido = st.sidebar.file_uploader("Subir logo (PNG / JPG):", type=["png", "jpg", "jpeg"])
+if logo_subido is not None:
+    with open(LOGO_PATH, "wb") as f:
+        f.write(logo_subido.getbuffer())
+    st.sidebar.success("Logo guardado correctamente.")
+
+if os.path.exists(LOGO_PATH):
+    st.sidebar.image(LOGO_PATH, caption="Logo activo en encabezado", width=150)
 
 meses_nombres_def = [
     'Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio',
@@ -740,7 +950,7 @@ meses_nombres_def = [
 # --- MÓDULO 1: CONSTANCIA DE INGRESOS ---
 if opcion == "1. Elaboración de Constancia de Salarios / Ingresos":
     st.title("1. Elaboración de Constancia de Salarios / Ingresos")
-    st.info("Generación de constancias en Word, PDF y Hoja de Trabajo Excel con respaldo automático.")
+    st.info("Generación de constancias en Word, PDF y Hoja de Trabajo Excel con encabezado corporativo y respaldo automático.")
 
     st.subheader("A. Datos Personales y Situación Tributaria")
     col1, col2 = st.columns(2)
@@ -813,7 +1023,6 @@ if opcion == "1. Elaboración de Constancia de Salarios / Ingresos":
         ingreso_neto_anual = ingreso_bruto_anual - gastos_brutos_anual
         st.metric("Ingresos Netos anuales (Diferencia)", f"¢{ingreso_neto_anual:,.2f}")
 
-    # Cálculo automático de promedios mensuales dividiendo entre los meses del estudio
     ingreso_bruto_mensual = ingreso_bruto_anual / cantidad_meses
     gastos_mensuales = gastos_brutos_anual / cantidad_meses
     ingreso_neto_mensual = ingreso_neto_anual / cantidad_meses
@@ -832,7 +1041,7 @@ if opcion == "1. Elaboración de Constancia de Salarios / Ingresos":
     st.subheader("D. Lugar y Fecha de Emisión")
     col_e1, col_e2, col_e3, col_e4 = st.columns(4)
     with col_e1:
-        ciudad_emision = st.text_input("Ciudad de Emisión:", "San José")
+        ciudad_emision = st.text_input("Ciudad de Emisión:", "San Pedro de Poás")
     with col_e2:
         dia_emision = st.text_input("Día:", "15")
     with col_e3:
@@ -855,7 +1064,8 @@ if opcion == "1. Elaboración de Constancia de Salarios / Ingresos":
         'ciudad_emision': ciudad_emision, 'dia_emision': dia_emision,
         'mes_emision': mes_emision, 'anio_emision': anio_emision,
         'nombre_contador': nombre_contador, 'carne_contador': carne_contador,
-        'nota_gastos': nota_gastos
+        'telefono_bufete': telefono_bufete, 'ubicacion_bufete': ubicacion_bufete,
+        'correo_bufete': correo_bufete, 'nota_gastos': nota_gastos
     }
 
     if st.button("💾 Procesar, Guardar en Histórico y Habilitar Descargas", type="primary"):
@@ -874,7 +1084,7 @@ if opcion == "1. Elaboración de Constancia de Salarios / Ingresos":
             'xlsx': buf_excel.getvalue(),
             'nombre': nombre_persona.replace(' ', '_')
         }
-        st.success("✅ ¡Documentos generados y respaldados en el Histórico con éxito!")
+        st.success("✅ ¡Documentos generados con encabezado profesional y respaldados en el Histórico!")
 
     if 'constancia_lista' in st.session_state:
         arch = st.session_state['constancia_lista']
@@ -904,7 +1114,7 @@ if opcion == "1. Elaboración de Constancia de Salarios / Ingresos":
 # --- MÓDULO 2: CERTIFICACIÓN DE INGRESOS ---
 elif opcion == "2. Certificación de Ingresos":
     st.title("2. Certificación de Ingresos")
-    st.info("Generación de certificaciones en Word, PDF y Hoja de Trabajo Excel con respaldo automático.")
+    st.info("Generación de certificaciones en Word, PDF y Hoja de Trabajo Excel con encabezado corporativo y respaldo automático.")
 
     st.subheader("A. Datos de la Empresa / Contribuyente")
     col1, col2 = st.columns(2)
@@ -992,7 +1202,7 @@ elif opcion == "2. Certificación de Ingresos":
     st.subheader("D. Lugar y Fecha de Emisión")
     col_c, col_d, col_e, col_f = st.columns(4)
     with col_c:
-        ciudad_emision = st.text_input("Ciudad de Emisión:", "Heredia")
+        ciudad_emision = st.text_input("Ciudad de Emisión:", "San Pedro de Poás")
     with col_d:
         dia_emision = st.text_input("Día:", "06")
     with col_e:
@@ -1013,7 +1223,8 @@ elif opcion == "2. Certificación de Ingresos":
         'ingreso_bruto_letras': ingreso_bruto_letras, 'ingreso_neto_letras': ingreso_neto_letras,
         'ciudad_emision': ciudad_emision, 'dia_emision': dia_emision, 'mes_emision': mes_emision,
         'anio_emision': anio_emision, 'nombre_contador': nombre_contador, 'carne_contador': carne_contador,
-        'nota_gastos': nota_gastos
+        'telefono_bufete': telefono_bufete, 'ubicacion_bufete': ubicacion_bufete,
+        'correo_bufete': correo_bufete, 'nota_gastos': nota_gastos
     }
 
     if st.button("💾 Procesar, Guardar en Histórico y Habilitar Descargas", type="primary"):
@@ -1067,7 +1278,7 @@ else:
     col_bkp1, col_bkp2 = st.columns([2, 1])
     with col_bkp1:
         st.subheader("📦 Exportar Respaldo Completo (Backup)")
-        st.write("Descargue una carpeta comprimida (.ZIP) que contiene la base de datos y todos los archivos históricos en Word, PDF y Excel.")
+        st.write("Descargue una carpeta comprimida (.ZIP) que contiene la base de datos, el logo y todos los archivos históricos en Word, PDF y Excel.")
         zip_data = generar_backup_zip()
         fecha_bkp = datetime.now().strftime("%Y%m%d_%H%M")
         st.download_button(
