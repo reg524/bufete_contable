@@ -1,15 +1,128 @@
 import streamlit as st
 import io
+import os
+import json
+import zipfile
+import sqlite3
+from datetime import datetime
 import openpyxl
 from openpyxl.styles import Font, Alignment, Border, Side
 from docx import Document
 from docx.shared import Pt, Inches
 from docx.enum.text import WD_ALIGN_PARAGRAPH
+from reportlab.lib.pagesizes import letter
+from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
+from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+from reportlab.lib.enums import TA_CENTER
 
 st.set_page_config(page_title="Bufete Contable", page_icon="⚖️", layout="wide")
 
+DB_PATH = "historial_bufete.db"
+
 # ==========================================
-# 1. FUNCIÓN: GENERAR HOJA DE TRABAJO EXCEL
+# 1. BASE DE DATOS SQLITE (HISTÓRICO Y BACKUP)
+# ==========================================
+def init_db():
+    conn = sqlite3.connect(DB_PATH)
+    c = conn.cursor()
+    c.execute('''
+        CREATE TABLE IF NOT EXISTS documentos_historial (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            fecha_registro TEXT,
+            tipo_documento TEXT,
+            cliente_nombre TEXT,
+            cedula TEXT,
+            destinatario TEXT,
+            ingreso_bruto REAL,
+            gastos REAL,
+            ingreso_neto REAL,
+            datos_json TEXT,
+            meses_json TEXT,
+            archivo_docx BLOB,
+            archivo_pdf BLOB,
+            archivo_xlsx BLOB
+        )
+    ''')
+    conn.commit()
+    conn.close()
+
+def guardar_en_historial(tipo_doc, cliente, cedula, destinatario, bruto, gastos, neto, datos_dict, meses_list, docx_bytes, pdf_bytes, xlsx_bytes):
+    conn = sqlite3.connect(DB_PATH)
+    c = conn.cursor()
+    fecha_actual = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    c.execute('''
+        INSERT INTO documentos_historial (
+            fecha_registro, tipo_documento, cliente_nombre, cedula, destinatario,
+            ingreso_bruto, gastos, ingreso_neto, datos_json, meses_json,
+            archivo_docx, archivo_pdf, archivo_xlsx
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ''', (
+        fecha_actual, tipo_doc, cliente, cedula, destinatario,
+        bruto, gastos, neto, json.dumps(datos_dict, ensure_ascii=False), json.dumps(meses_list, ensure_ascii=False),
+        docx_bytes, pdf_bytes, xlsx_bytes
+    ))
+    conn.commit()
+    conn.close()
+
+def obtener_historial():
+    conn = sqlite3.connect(DB_PATH)
+    c = conn.cursor()
+    c.execute('''
+        SELECT id, fecha_registro, tipo_documento, cliente_nombre, cedula, destinatario, ingreso_bruto, gastos, ingreso_neto
+        FROM documentos_historial
+        ORDER BY id DESC
+    ''')
+    rows = c.fetchall()
+    conn.close()
+    return rows
+
+def obtener_archivos_registro(reg_id):
+    conn = sqlite3.connect(DB_PATH)
+    c = conn.cursor()
+    c.execute('''
+        SELECT cliente_nombre, tipo_documento, archivo_docx, archivo_pdf, archivo_xlsx
+        FROM documentos_historial WHERE id = ?
+    ''', (reg_id,))
+    row = c.fetchone()
+    conn.close()
+    return row
+
+def generar_backup_zip():
+    conn = sqlite3.connect(DB_PATH)
+    c = conn.cursor()
+    c.execute('''
+        SELECT id, fecha_registro, tipo_documento, cliente_nombre, cedula, archivo_docx, archivo_pdf, archivo_xlsx
+        FROM documentos_historial
+    ''')
+    registros = c.fetchall()
+    conn.close()
+
+    zip_buffer = io.BytesIO()
+    with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zf:
+        if os.path.exists(DB_PATH):
+            zf.write(DB_PATH, arcname="historial_bufete.db")
+        
+        for r in registros:
+            reg_id, fecha, tipo, nombre, cedula, b_docx, b_pdf, b_xlsx = r
+            safe_name = "".join([ch if ch.isalnum() or ch in (' ', '_', '-') else '_' for ch in nombre]).strip().replace(' ', '_')
+            fecha_corta = fecha.split(" ")[0]
+            carpeta = f"Documentos/{fecha_corta}_{reg_id}_{safe_name}"
+            prefijo = "Constancia" if "Constancia" in tipo else "Certificacion"
+            
+            if b_docx:
+                zf.writestr(f"{carpeta}/{prefijo}_{safe_name}.docx", b_docx)
+            if b_pdf:
+                zf.writestr(f"{carpeta}/{prefijo}_{safe_name}.pdf", b_pdf)
+            if b_xlsx:
+                zf.writestr(f"{carpeta}/Hoja_Trabajo_{safe_name}.xlsx", b_xlsx)
+
+    zip_buffer.seek(0)
+    return zip_buffer
+
+init_db()
+
+# ==========================================
+# 2. GENERADOR HOJA DE TRABAJO EXCEL (.XLSX)
 # ==========================================
 def generar_hoja_trabajo_excel(datos, meses_data):
     wb = openpyxl.Workbook()
@@ -17,7 +130,6 @@ def generar_hoja_trabajo_excel(datos, meses_data):
     ws.title = "Hoja de Trabajo"
     ws.views.sheetView[0].showGridLines = True
 
-    # Ancho de columnas idéntico al modelo
     column_widths = {'A': 4, 'B': 14, 'C': 12, 'D': 26, 'E': 26, 'F': 26}
     for col, width in column_widths.items():
         ws.column_dimensions[col].width = width
@@ -37,7 +149,6 @@ def generar_hoja_trabajo_excel(datos, meses_data):
 
     fmt_currency = '_-[$₡-140A]* #,##0.00_-;\\-[$₡-140A]* #,##0.00_-;_-[$₡-140A]* "-"??_-;_-@_-'
 
-    # --- ENCABEZADO ---
     ws.merge_cells('B1:F1')
     ws['B1'] = "Hoja de Trabajo"
     ws['B1'].font = font_title
@@ -64,7 +175,6 @@ def generar_hoja_trabajo_excel(datos, meses_data):
         ws.cell(row=1, column=col).border = Border(top=border_medium)
         ws.cell(row=4, column=col).border = Border(bottom=border_medium)
 
-    # --- TABLA DE MESES ---
     ws.merge_cells('B5:C5')
     ws['B5'] = "Mes"
     ws['B5'].font = font_bold
@@ -117,7 +227,6 @@ def generar_hoja_trabajo_excel(datos, meses_data):
 
     totales_row = start_row + num_meses
 
-    # --- FILA DE TOTALES CON FÓRMULAS ---
     ws.merge_cells(start_row=totales_row, start_column=2, end_row=totales_row, end_column=3)
     ws.cell(row=totales_row, column=2, value="TOTALES").font = font_bold
     ws.cell(row=totales_row, column=2).alignment = align_left
@@ -140,7 +249,6 @@ def generar_hoja_trabajo_excel(datos, meses_data):
     for c in range(2, 7):
         ws.cell(row=totales_row, column=c).border = Border(top=border_thin, bottom=border_thin)
 
-    # Sub-encabezados
     r_sub = totales_row + 1
     ws.cell(row=r_sub, column=4, value="INGRESO BRUTO").font = font_bold
     ws.cell(row=r_sub, column=4).alignment = align_center
@@ -150,7 +258,6 @@ def generar_hoja_trabajo_excel(datos, meses_data):
     ws.cell(row=r_sub, column=5).alignment = align_center
     ws.cell(row=r_sub, column=5).border = Border(top=border_thin, bottom=border_thin)
 
-    # Promedio mensual
     r_prom = r_sub + 1
     ws.merge_cells(start_row=r_prom, start_column=2, end_row=r_prom, end_column=3)
     ws.cell(row=r_prom, column=2, value="Promedio mensual").font = font_bold
@@ -169,7 +276,6 @@ def generar_hoja_trabajo_excel(datos, meses_data):
     for c in range(2, 7):
         ws.cell(row=r_prom, column=c).border = Border(top=border_thin, bottom=border_thin)
 
-    # Promedio mensual neto
     r_neto = r_prom + 2
     ws.merge_cells(start_row=r_neto, start_column=2, end_row=r_neto, end_column=5)
     ws.cell(row=r_neto, column=2, value="Promedio mensual neto").font = font_bold
@@ -184,13 +290,11 @@ def generar_hoja_trabajo_excel(datos, meses_data):
         ws.cell(row=r_neto, column=c).border = Border(top=border_thin, bottom=border_medium)
     ws.cell(row=r_neto, column=6).border = Border(top=border_thin, bottom=border_thin)
 
-    # Nota de principales gastos
     r_nota = r_neto + 2
     ws.merge_cells(start_row=r_nota, start_column=2, end_row=r_nota, end_column=6)
     nota_txt = datos.get('nota_gastos', "Los principales gastos están conformados por combustible, utiles de oficina, teléfono y administrativos")
     ws.cell(row=r_nota, column=2, value=nota_txt).font = Font(name='Calibri', size=11, bold=False)
 
-    # Firma del contador
     r_sig = r_nota + 2
     ws.merge_cells(start_row=r_sig, start_column=2, end_row=r_sig, end_column=4)
     ws.cell(row=r_sig, column=2, value=f"Lic. {datos.get('nombre_contador', 'Roy Franklin Esquivel Gonzalez')}").font = font_small_bold
@@ -212,7 +316,7 @@ def generar_hoja_trabajo_excel(datos, meses_data):
 
 
 # ==========================================
-# 2. FUNCIONES: GENERAR DOCUMENTOS WORD (.DOCX)
+# 3. GENERADORES WORD (.DOCX) Y PDF (.PDF)
 # ==========================================
 def generar_docx_constancia(datos):
     doc = Document()
@@ -290,6 +394,71 @@ def generar_docx_constancia(datos):
     buffer.seek(0)
     return buffer
 
+def generar_pdf_constancia(datos):
+    buffer = io.BytesIO()
+    doc = SimpleDocTemplate(buffer, pagesize=letter, rightMargin=72, leftMargin=72, topMargin=72, bottomMargin=72)
+    styles = getSampleStyleSheet()
+    style_title = ParagraphStyle('TitleStyle', parent=styles['Normal'], fontName='Helvetica-Bold', fontSize=12, alignment=TA_CENTER, spaceAfter=14)
+    style_bold = ParagraphStyle('BoldStyle', parent=styles['Normal'], fontName='Helvetica-Bold', fontSize=10.5, leading=14)
+    style_normal = ParagraphStyle('NormalStyle', parent=styles['Normal'], fontName='Helvetica', fontSize=10.5, leading=14, spaceAfter=10)
+
+    story = [
+        Paragraph("CONSTANCIA DE INGRESOS", style_title),
+        Paragraph("Señores", style_bold),
+        Paragraph(f"{datos['destinatario']}", style_normal),
+        Paragraph(
+            f"El suscrito Contador Privado Incorporado hace constar que él señor {datos['nombre_persona']}, "
+            f"{datos['cedula']}, {datos['estado_civil']}, lo cual labora en su actividad informal, como "
+            f"{datos['detalles_actividad']}, vecino de {datos['direccion']} obtiene ingresos netos por el monto que "
+            f"indico más adelante. El señor {datos['apellidos_persona']} se dedica a la actividad Informal sin registros "
+            f"en Tributación Directa de {datos['detalles_actividad']} desde hace {datos['tiempo_actividad']}.",
+            style_normal
+        ),
+        Paragraph(
+            f"Con base en la documentación revisada entre ellas; {datos['documentos_revisados']}.<br/>"
+            f"Producto del análisis de la documentación revisada y de acuerdo con la base del mercado en este tipo "
+            f"de actividad, HACE CONSTAR que el ingreso neto mensual del señor {datos['nombre_persona']} es en promedio "
+            f"de ¢{datos['ingreso_neto']:,.2f} ({datos['ingreso_neto_letras']}) mensuales., como se muestra a continuación:",
+            style_normal
+        ),
+        Spacer(1, 6)
+    ]
+
+    t = Table([
+        ["INGRESO TOTAL MENSUAL", f"¢ {datos['ingreso_bruto']:,.2f}"],
+        ["COSTOS Y GASTOS MENSUALES", f"¢ {datos['gastos']:,.2f}"],
+        ["INGRESO PROMEDIO MENSUAL, NETO", f"¢ {datos['ingreso_neto']:,.2f}"]
+    ], colWidths=[280, 140])
+    t.setStyle(TableStyle([
+        ('FONTNAME', (0, 0), (-1, -1), 'Helvetica-Bold'),
+        ('FONTSIZE', (0, 0), (-1, -1), 10.5),
+        ('ALIGN', (0, 0), (0, -1), 'LEFT'),
+        ('ALIGN', (1, 0), (1, -1), 'RIGHT'),
+        ('BOTTOMPADDING', (0, 0), (-1, -1), 4),
+    ]))
+    story.append(t)
+    story.append(Spacer(1, 12))
+
+    story.append(Paragraph(
+        f"De la verificación efectuada, el suscrito Contador Privado Incorporado, HACE CONSTAR que los ingresos "
+        f"arriba indicados representan lo percibido en promedio mensual por el señor {datos['apellidos_persona']}, "
+        f"para el período {datos['periodo']}<br/>"
+        f"Se extiende la presente a solicitud del interesado. Dada en la ciudad de {datos['ciudad_emision']} a los "
+        f"{datos['dia_emision']} días del mes de {datos['mes_emision']} del {datos['anio_emision']}.",
+        style_normal
+    ))
+    story.append(Spacer(1, 24))
+    story.append(Paragraph(
+        f"Lic {datos['nombre_contador']}<br/>"
+        f"Contador Privado Incorporado<br/>"
+        f"Número de carné {datos['carne_contador']}<br/>"
+        f"Se adhiere timbre según Ley Nº 6614 al original",
+        style_normal
+    ))
+
+    doc.build(story)
+    buffer.seek(0)
+    return buffer
 
 def generar_docx_certificacion(datos):
     doc = Document()
@@ -375,30 +544,107 @@ def generar_docx_certificacion(datos):
     buffer.seek(0)
     return buffer
 
+def generar_pdf_certificacion(datos):
+    buffer = io.BytesIO()
+    doc = SimpleDocTemplate(buffer, pagesize=letter, rightMargin=72, leftMargin=72, topMargin=72, bottomMargin=72)
+    styles = getSampleStyleSheet()
+    style_title = ParagraphStyle('TitleStyle', parent=styles['Normal'], fontName='Helvetica-Bold', fontSize=12, alignment=TA_CENTER, spaceAfter=14)
+    style_bold = ParagraphStyle('BoldStyle', parent=styles['Normal'], fontName='Helvetica-Bold', fontSize=10.5, leading=14)
+    style_normal = ParagraphStyle('NormalStyle', parent=styles['Normal'], fontName='Helvetica', fontSize=10.5, leading=14, spaceAfter=10)
+
+    story = [
+        Paragraph("CERTIFICACION DE INGRESOS", style_title),
+        Paragraph("Señores", style_bold),
+        Paragraph(f"{datos['destinatario']}", style_normal),
+        Paragraph(
+            f"El suscrito Contador Privado Incorporado hace constar que la empresa {datos['nombre_empresa']}, "
+            f"cédula jurídica {datos['cedula_juridica']}, con actividad registrada en tributación No {datos['num_actividad']} "
+            f"{datos['desc_actividad']} con dirección {datos['direccion']} obtiene ingresos brutos promedio mensual de "
+            f"¢{datos['ingreso_bruto']:,.2f} Y Gastos promedios son ¢{datos['gastos']:,.2f} obteniendo Ingresos Netos "
+            f"promedios por ¢{datos['ingreso_neto']:,.2f}.",
+            style_normal
+        ),
+        Paragraph(
+            f"La empresa se dedica a la Actividad de {datos['desc_actividad']} desde el {datos['fecha_inicio_actividad']}, "
+            f"lo que tiene {datos['tiempo_actividad']} de actividad.<br/>"
+            f"Con base en la documentación revisada de recibos de dinero y estados de cuentas, así como las declaraciones "
+            f"de tributación directa, por el cual esta inscrita bajo el régimen {datos['regimen']}. correspondiente al período "
+            f"del {datos['periodo_inicio']}. Al {datos['periodo_fin']}.",
+            style_normal
+        ),
+        Paragraph(
+            f"Producto del análisis de la documentación revisada y de acuerdo con el anexo que adjunto sobre los ingresos, "
+            f"costos y gastos por cada mes, HACE CONSTAR que el ingreso bruto mensual de la Empresa {datos['nombre_empresa']} "
+            f"es en promedio de ¢{datos['ingreso_bruto']:,.2f} ({datos['ingreso_bruto_letras']}), y su ingreso Neto es de "
+            f"¢{datos['ingreso_neto']:,.2f} ({datos['ingreso_neto_letras']}) como se muestra a continuación:",
+            style_normal
+        ),
+        Spacer(1, 6)
+    ]
+
+    t = Table([
+        ["INGRESO PROMEDIO TOTAL MENSUAL", f"¢ {datos['ingreso_bruto']:,.2f}"],
+        ["COSTOS Y GASTOS PROMEDIO MENSUALES", f"¢ {datos['gastos']:,.2f}"],
+        ["INGRESO PROMEDIO MENSUAL, NETO", f"¢ {datos['ingreso_neto']:,.2f}"]
+    ], colWidths=[280, 140])
+    t.setStyle(TableStyle([
+        ('FONTNAME', (0, 0), (-1, -1), 'Helvetica-Bold'),
+        ('FONTSIZE', (0, 0), (-1, -1), 10.5),
+        ('ALIGN', (0, 0), (0, -1), 'LEFT'),
+        ('ALIGN', (1, 0), (1, -1), 'RIGHT'),
+        ('BOTTOMPADDING', (0, 0), (-1, -1), 4),
+    ]))
+    story.append(t)
+    story.append(Spacer(1, 12))
+
+    story.append(Paragraph(
+        f"De la verificación efectuada, el suscrito Contador Privado Incorporado, HACE CONSTAR que los ingresos "
+        f"arriba indicados representan lo percibido en promedio mensual por LA EMPRESA {datos['nombre_empresa']}, "
+        f"para el período supracitado, el cual se muestra en anexo DE LA HOJA DE TRABAJO.<br/>"
+        f"Se extiende la presente a solicitud del interesado para fines de actualización de datos en cumplimiento "
+        f"a la Ley 7786.Dada en la ciudad de {datos['ciudad_emision']}. a los {datos['dia_emision']}. días del mes "
+        f"de {datos['mes_emision']} ... del {datos['anio_emision']}.",
+        style_normal
+    ))
+    story.append(Spacer(1, 24))
+    story.append(Paragraph(
+        f"Lic {datos['nombre_contador']}<br/>"
+        f"Contador Privado Incorporado<br/>"
+        f"Número de carné {datos['carne_contador']}",
+        style_normal
+    ))
+
+    doc.build(story)
+    buffer.seek(0)
+    return buffer
+
 
 # ==========================================
-# 3. INTERFAZ GRÁFICA STREAMLIT
+# 4. INTERFAZ GRÁFICA STREAMLIT
 # ==========================================
 st.sidebar.title("Módulos del Sistema")
 opcion = st.sidebar.radio(
     "Seleccione el Menú:",
-    ("1. Elaboración de Constancia de Salarios / Ingresos", "2. Certificación de Ingresos")
+    (
+        "1. Elaboración de Constancia de Salarios / Ingresos",
+        "2. Certificación de Ingresos",
+        "3. Histórico y Respaldos (Backup)"
+    )
 )
 
 st.sidebar.markdown("---")
 nombre_contador = st.sidebar.text_input("Nombre del Contador:", "Roy Franklin Esquivel Gonzalez")
 carne_contador = st.sidebar.text_input("Número de Carné:", "8788")
 
-# Lista estándar de 12 meses
 meses_nombres_def = [
     'Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio',
     'Julio', 'Agosto', 'Setiembre', 'Octubre', 'Noviembre', 'Diciembre'
 ]
 
-# --- MÓDULO 1 ---
+# --- MÓDULO 1: CONSTANCIA DE INGRESOS ---
 if opcion == "1. Elaboración de Constancia de Salarios / Ingresos":
     st.title("1. Elaboración de Constancia de Salarios / Ingresos")
-    st.info("Generación de constancias e Hoja de Trabajo Excel para actividades informales e independientes.")
+    st.info("Generación de constancias en Word, PDF y Hoja de Trabajo Excel con respaldo automático en el histórico.")
 
     col1, col2 = st.columns(2)
     with col1:
@@ -459,30 +705,53 @@ if opcion == "1. Elaboración de Constancia de Salarios / Ingresos":
         'nota_gastos': nota_gastos
     }
 
-    col_btn1, col_btn2 = st.columns(2)
-    with col_btn1:
+    if st.button("💾 Procesar, Guardar en Histórico y Habilitar Descargas", type="primary"):
         buf_word = generar_docx_constancia(datos)
-        st.download_button(
-            label="📄 Descargar Constancia Word (.docx)",
-            data=buf_word,
-            file_name=f"Constancia_Ingresos_{nombre_persona.replace(' ', '_')}.docx",
-            mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-            type="primary"
-        )
-    with col_btn2:
+        buf_pdf = generar_pdf_constancia(datos)
         buf_excel = generar_hoja_trabajo_excel(datos, meses_custom)
-        st.download_button(
-            label="📊 Descargar Hoja de Trabajo Excel (.xlsx)",
-            data=buf_excel,
-            file_name=f"Hoja_de_Trabajo_{nombre_persona.replace(' ', '_')}.xlsx",
-            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            type="secondary"
-        )
 
-# --- MÓDULO 2 ---
-else:
+        guardar_en_historial(
+            "Constancia de Ingresos", nombre_persona, cedula, destinatario,
+            ingreso_bruto, gastos, ingreso_neto, datos, meses_custom,
+            buf_word.getvalue(), buf_pdf.getvalue(), buf_excel.getvalue()
+        )
+        st.session_state['constancia_lista'] = {
+            'docx': buf_word.getvalue(),
+            'pdf': buf_pdf.getvalue(),
+            'xlsx': buf_excel.getvalue(),
+            'nombre': nombre_persona.replace(' ', '_')
+        }
+        st.success("✅ ¡Documentos generados y respaldados en el Histórico con éxito!")
+
+    if 'constancia_lista' in st.session_state:
+        arch = st.session_state['constancia_lista']
+        c_d1, c_d2, c_d3 = st.columns(3)
+        with c_d1:
+            st.download_button(
+                label="📄 Descargar Word (.docx)",
+                data=arch['docx'],
+                file_name=f"Constancia_Ingresos_{arch['nombre']}.docx",
+                mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            )
+        with c_d2:
+            st.download_button(
+                label="📕 Descargar PDF (.pdf)",
+                data=arch['pdf'],
+                file_name=f"Constancia_Ingresos_{arch['nombre']}.pdf",
+                mime="application/pdf"
+            )
+        with c_d3:
+            st.download_button(
+                label="📊 Descargar Hoja Trabajo (.xlsx)",
+                data=arch['xlsx'],
+                file_name=f"Hoja_de_Trabajo_{arch['nombre']}.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            )
+
+# --- MÓDULO 2: CERTIFICACIÓN DE INGRESOS ---
+elif opcion == "2. Certificación de Ingresos":
     st.title("2. Certificación de Ingresos")
-    st.info("Generación de certificaciones e Hoja de Trabajo Excel para empresas y régimen simplificado.")
+    st.info("Generación de certificaciones en Word, PDF y Hoja de Trabajo Excel con respaldo automático en el histórico.")
 
     col1, col2 = st.columns(2)
     with col1:
@@ -548,22 +817,110 @@ else:
         'nota_gastos': nota_gastos
     }
 
-    col_btn1, col_btn2 = st.columns(2)
-    with col_btn1:
+    if st.button("💾 Procesar, Guardar en Histórico y Habilitar Descargas", type="primary"):
         buf_word = generar_docx_certificacion(datos)
+        buf_pdf = generar_pdf_certificacion(datos)
+        buf_excel = generar_hoja_trabajo_excel(datos, meses_custom)
+
+        guardar_en_historial(
+            "Certificación de Ingresos", nombre_empresa, cedula_juridica, destinatario,
+            ingreso_bruto, gastos, ingreso_neto, datos, meses_custom,
+            buf_word.getvalue(), buf_pdf.getvalue(), buf_excel.getvalue()
+        )
+        st.session_state['certificacion_lista'] = {
+            'docx': buf_word.getvalue(),
+            'pdf': buf_pdf.getvalue(),
+            'xlsx': buf_excel.getvalue(),
+            'nombre': nombre_empresa.replace(' ', '_')
+        }
+        st.success("✅ ¡Certificación y Hoja de Trabajo respaldadas en el Histórico con éxito!")
+
+    if 'certificacion_lista' in st.session_state:
+        arch = st.session_state['certificacion_lista']
+        c_d1, c_d2, c_d3 = st.columns(3)
+        with c_d1:
+            st.download_button(
+                label="📄 Descargar Word (.docx)",
+                data=arch['docx'],
+                file_name=f"Certificacion_Ingresos_{arch['nombre']}.docx",
+                mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            )
+        with c_d2:
+            st.download_button(
+                label="📕 Descargar PDF (.pdf)",
+                data=arch['pdf'],
+                file_name=f"Certificacion_Ingresos_{arch['nombre']}.pdf",
+                mime="application/pdf"
+            )
+        with c_d3:
+            st.download_button(
+                label="📊 Descargar Hoja Trabajo (.xlsx)",
+                data=arch['xlsx'],
+                file_name=f"Hoja_de_Trabajo_{arch['nombre']}.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            )
+
+# --- MÓDULO 3: HISTÓRICO Y BACKUP ---
+else:
+    st.title("3. Histórico de Documentos y Respaldo (Backup)")
+    st.info("Consulte todos los documentos generados, vuelva a descargarlos en Word, PDF o Excel, o exporte un respaldo completo del sistema.")
+
+    col_bkp1, col_bkp2 = st.columns([2, 1])
+    with col_bkp1:
+        st.subheader("📦 Exportar Respaldo Completo (Backup)")
+        st.write("Descargue una carpeta comprimida (.ZIP) que contiene la base de datos y todos los archivos históricos en Word, PDF y Excel.")
+        zip_data = generar_backup_zip()
+        fecha_bkp = datetime.now().strftime("%Y%m%d_%H%M")
         st.download_button(
-            label="📄 Descargar Certificación Word (.docx)",
-            data=buf_word,
-            file_name=f"Certificacion_Ingresos_{nombre_empresa.replace(' ', '_')}.docx",
-            mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            label="⬇️ Descargar Backup Completo (.ZIP)",
+            data=zip_data,
+            file_name=f"Backup_Bufete_Contable_{fecha_bkp}.zip",
+            mime="application/zip",
             type="primary"
         )
-    with col_btn2:
-        buf_excel = generar_hoja_trabajo_excel(datos, meses_custom)
-        st.download_button(
-            label="📊 Descargar Hoja de Trabajo Excel (.xlsx)",
-            data=buf_excel,
-            file_name=f"Hoja_de_Trabajo_{nombre_empresa.replace(' ', '_')}.xlsx",
-            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            type="secondary"
-        )
+
+    with col_bkp2:
+        st.subheader("🔄 Restaurar Base de Datos")
+        uploaded_db = st.file_uploader("Subir archivo historial_bufete.db", type=["db"])
+        if uploaded_db is not None:
+            if st.button("Restaurar Respaldo"):
+                with open(DB_PATH, "wb") as f:
+                    f.write(uploaded_db.getbuffer())
+                st.success("✅ Base de datos restaurada. Recargue la página para ver los registros.")
+
+    st.markdown("---")
+    st.subheader("🗂️ Registro Histórico de Documentos Emitidos")
+
+    registros = obtener_historial()
+    if not registros:
+        st.warning("Aún no se han registrado documentos en el histórico.")
+    else:
+        busqueda = st.text_input("🔍 Buscar por nombre, empresa o número de cédula:", "")
+        for reg in registros:
+            reg_id, fecha, tipo, cliente, cedula, dest, bruto, gastos, neto = reg
+            if busqueda.lower() in cliente.lower() or busqueda.lower() in cedula.lower() or busqueda.lower() in tipo.lower():
+                with st.container():
+                    c1, c2, c3, c4 = st.columns([3, 2, 2, 3])
+                    with c1:
+                        st.markdown(f"**#{reg_id} | {cliente}**")
+                        st.caption(f"Cédula: {cedula} • Destino: {dest}")
+                    with c2:
+                        st.write(f"📌 {tipo}")
+                        st.caption(f"Fecha: {fecha}")
+                    with c3:
+                        st.write(f"**Neto: ¢{neto:,.2f}**")
+                        st.caption(f"Bruto: ¢{bruto:,.2f}")
+                    with c4:
+                        archivos = obtener_archivos_registro(reg_id)
+                        if archivos:
+                            _, _, b_docx, b_pdf, b_xlsx = archivos
+                            safe_n = cliente.replace(' ', '_')
+                            pref = "Constancia" if "Constancia" in tipo else "Certificacion"
+                            b1, b2, b3 = st.columns(3)
+                            with b1:
+                                st.download_button("📄 Word", b_docx, f"{pref}_{safe_n}.docx", key=f"h_w_{reg_id}")
+                            with b2:
+                                st.download_button("📕 PDF", b_pdf, f"{pref}_{safe_n}.pdf", key=f"h_p_{reg_id}")
+                            with b3:
+                                st.download_button("📊 Excel", b_xlsx, f"Hoja_Trabajo_{safe_n}.xlsx", key=f"h_x_{reg_id}")
+                    st.divider()
